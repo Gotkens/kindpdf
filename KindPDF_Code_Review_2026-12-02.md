@@ -45,7 +45,17 @@ Fixed and tested (33 automated backend checks + 24 automated browser checks, all
 - *On screen:* new `frontend/src/rotateAnnotations.js`. When a page's extra rotation changes (Rotate, or page-mode Undo/Redo), an effect in PDFViewer.js moves that page's annotations in every undo snapshot. Text boxes, sticky notes and signatures stay upright and follow the page; highlights and drawings turn with it. `pageDimensions` now also stores the file's own rotation (`rotate`).
 - *Tested:* 32 backend checks (file turned 0°/90° × user turn 0/90/180/270; drawing, signature, cross-out positions in the saved PDF, plus save → reopen round trip). The same test fails on the old code. Browser test: a drawing turns with the page, Undo puts it back, and the saved PDF matches. The earlier 33 backend + 24 browser checks still pass.
 
-**Next up:** Session 5–6 (F-09 performance, F-10 touch support).
+**F-09 (Dec 2): big PDFs. FIXED** (touch support F-10 is still open).
+- Only pages within about two screen-heights of the visible area are drawn (`nearPagesRef` + an IntersectionObserver with `rootMargin: '200% 0px'`). Every page box gets its exact size from `pageDimensions`, so the scrollbar and page positions are right before pages are drawn. Pages that move out of range free their four canvases (`releasePage`). `renderedPagesRef` remembers the zoom/rotation each page was drawn at, so only changed pages are redrawn.
+- All canvases start at 0×0 (a blank canvas otherwise takes 300×150 pixels; 1,200 of them on a 300-page PDF).
+- Search still finds matches on every page. "Next match" works out the page layout itself when the page hasn't been drawn yet, and the highlight appears as soon as the page draws.
+- Sidebar thumbnails are handed to React in batches of 10 (it used to re-draw the whole sidebar after every thumbnail) and stored as JPEG.
+- Not done: zoom debouncing. With only a few pages drawn, each zoom step is already cheap.
+- Tested on a 300-page PDF: 2 pages drawn at the top (16 megapixels instead of about 2,400); jumping to the end draws pages 299–300 and frees page 1; zooming keeps it small; search counts both matches and "Next" goes to page 250 with the highlight shown.
+
+**B-04 (Dec 2): old files piling up. FIXED.** `cleanup_old_files()` deletes files in `uploads/` that are not in anyone's My Files and haven't been used for 24 hours (change with the `KINDPDF_CLEANUP_HOURS` environment variable). `_mark_used()` refreshes a file's time stamp whenever it's opened, saved or printed, so open documents are never removed. It runs in the background at most once an hour, started by normal requests, with no scheduler needed (works the same in Docker and in an .exe). Replaced versions from "Save to My Files" and old merge copies are covered. 8 automated checks.
+
+**Next up:** item 7 of the pre-.exe list, F-18 (offline cache never gets a new version number), then the .exe session (§2 checklist), then F-10 touch support.
 
 ---
 
@@ -473,8 +483,8 @@ Why wait:
 | 2 ✅ | Backend `build_output_doc` helper, F-03, F-04, F-05, B-03, B-01 | All outputs include the user's edits |
 | 3 ✅ | F-11, F-12, B-02, B-07, B-12, B-13 | Plain-English errors everywhere; quick fixes |
 | 4 ✅ | F-22, F-23, F-06, F-07, F-08, F-15, F-13 (+ F-24, F-25, F-26, B-09) | Sign in from the home screen, Italic, usability bugs, Save to My Files |
-| 5–6 | F-09, F-10 | Performance and touch support (biggest jobs) |
+| 5–6 | F-09 ✅, F-10 | Performance ✅ and touch support (biggest jobs) |
 | 7 | F-21, B-16, D-05 | Refactor plus tests, so future work is safer |
 | 8 | §2 checklist | Rebuild the `.exe` properly |
 | 9–11 | §6b Edit Text | New feature, built once the code is split up and the output pipeline exists |
-| Before launch | B-04, B-05, B-06, B-14, D-01, D-02, D-03, D-04, F-16, F-17 | Security and polish |
+| Before launch | B-04 ✅, B-05, B-06, B-14, D-01, D-02, D-03, D-04, F-16, F-17 | Security and polish |

@@ -49,6 +49,7 @@ import json
 import os
 import re
 import secrets
+import threading
 import time
 import uuid
 from datetime import datetime, timezone
@@ -452,7 +453,82 @@ def _stored_path(filename, missing_message='The file was not found. Please open 
     path = os.path.join(UPLOAD_FOLDER, safe)
     if not safe or not os.path.exists(path):
         raise UserFacingError(missing_message, 404)
+    _mark_used(path)
     return path
+
+
+# ── Old file cleanup (B-04) ──────────────────────────────────────────────────
+# Every PDF a user opens is copied into uploads/, and every "Save to My Files"
+# and merge writes a new copy. Without cleanup the folder grows forever.
+#
+# Rule: a file is deleted when it is NOT in anyone's My Files AND nobody has used
+# it for CLEANUP_AFTER_HOURS (default 24). "Used" = opened, saved, printed, etc. —
+# _mark_used() refreshes the file's time stamp, so a document that is open and
+# being worked on is never removed. The check runs at most once an hour, in the
+# background, triggered by normal requests (works the same under Flask,
+# Gunicorn, Waitress or a packaged .exe — no scheduler needed).
+CLEANUP_AFTER_HOURS = float(os.environ.get('KINDPDF_CLEANUP_HOURS', '24'))
+_CLEANUP_INTERVAL_SECONDS = 3600
+_last_cleanup = 0.0
+_cleanup_lock = threading.Lock()
+
+
+def _mark_used(path):
+    """Refresh a stored file's "last used" time so cleanup leaves it alone."""
+    try:
+        os.utime(path, None)
+    except OSError:
+        pass
+
+
+def cleanup_old_files(now=None):
+    """Delete unused copies from uploads/. Returns the number of files removed."""
+    now = now or time.time()
+    max_age = CLEANUP_AFTER_HOURS * 3600
+    with app.app_context():
+        keep = {secure_filename(name or '') for (name,) in db.session.query(UserFile.stored_filename).all()}
+    removed = 0
+    for name in os.listdir(UPLOAD_FOLDER):
+        if name.startswith('.') or name in keep:
+            continue
+        path = os.path.join(UPLOAD_FOLDER, name)
+        try:
+            if os.path.isfile(path) and now - os.path.getmtime(path) > max_age:
+                os.remove(path)
+                removed += 1
+        except OSError:
+            pass   # in use or already gone — try again next time
+    if removed:
+        app.logger.info('KindPDF: cleanup removed %d old file(s) from uploads/', removed)
+    return removed
+
+
+def _run_cleanup():
+    try:
+        cleanup_old_files()
+    except Exception:
+        app.logger.exception('KindPDF: cleanup of old files failed')
+
+
+def maybe_cleanup():
+    """Start a background cleanup if the last one was over an hour ago."""
+    global _last_cleanup
+    if time.time() - _last_cleanup < _CLEANUP_INTERVAL_SECONDS:
+        return
+    if not _cleanup_lock.acquire(blocking=False):
+        return
+    try:
+        if time.time() - _last_cleanup >= _CLEANUP_INTERVAL_SECONDS:
+            _last_cleanup = time.time()
+            threading.Thread(target=_run_cleanup, daemon=True, name='kindpdf-cleanup').start()
+    finally:
+        _cleanup_lock.release()
+
+
+@app.before_request
+def _cleanup_now_and_then():
+    if request.path.startswith('/api/'):
+        maybe_cleanup()
 
 
 def source_password(data=None):
@@ -777,6 +853,7 @@ def upload_pdf():
 @app.route('/api/pdf/<filename>')
 def serve_pdf(filename):
     """Serve a stored PDF file back to the browser for rendering."""
+    _mark_used(os.path.join(UPLOAD_FOLDER, secure_filename(filename)))
     return send_from_directory(UPLOAD_FOLDER, secure_filename(filename))
 
 
@@ -1478,7 +1555,8 @@ def save_file_version(file_id):
     The new version is written under a NEW stored name and the library record is
     pointed at it. The previous file is left in place because the viewer may
     still be working from it (re-applying annotations to an already-annotated
-    file would duplicate them). Old versions are cleaned up later (review B-04).
+    file would duplicate them). Once it is no longer in My Files and hasn't been
+    used for a day, cleanup_old_files() removes it (B-04).
     """
     user_file, err = _get_own_file(file_id)
     if err:

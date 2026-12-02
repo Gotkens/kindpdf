@@ -76,6 +76,18 @@ function Sidebar({
     const renderMissing = async () => {
       const allOrigNums = Array.from({ length: pdfDoc.numPages }, (_, i) => i + 1);
 
+      // F-09: hand finished thumbnails to React in batches. Updating the list after
+      // every single thumbnail re-draws the whole sidebar hundreds of times on a
+      // long PDF, which makes the app sluggish while thumbnails load.
+      let batch = {};
+      let batchSize = 0;
+      const flush = () => {
+        if (cancelled || batchSize === 0) return;
+        const ready = batch;
+        batch = {}; batchSize = 0;
+        setThumbnailCache(prev => ({ ...prev, ...ready }));
+      };
+
       for (const origPageNum of allOrigNums) {
         if (cancelled) break;
 
@@ -109,16 +121,19 @@ function Sidebar({
           }).promise;
 
           if (!cancelled) {
-            const dataUrl = canvas.toDataURL();
-            setThumbnailCache(prev => ({
-              ...prev,
-              [cacheKey]: { dataUrl, width: thumbVp.width, height: thumbVp.height },
-            }));
+            // JPEG thumbnails are several times smaller in memory than PNG
+            const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+            batch[cacheKey] = { dataUrl, width: thumbVp.width, height: thumbVp.height };
+            batchSize += 1;
+            // First few pages show right away; after that, update every 10 pages
+            if (origPageNum <= 3 || batchSize >= 10) flush();
           }
+          canvas.width = 0;   // free the drawing memory now rather than later
         } catch (err) {
           console.warn(`KindPDF Sidebar: thumbnail failed for page ${origPageNum}`, err);
         }
       }
+      flush();   // whatever is left
     };
 
     renderMissing();
