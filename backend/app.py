@@ -561,8 +561,17 @@ _STRIKE_MARKER = 'kindpdf-strike-v2'
 
 
 def _write_annotations(page, page_annotations):
-    """Write one page's KindPDF annotations as native PDF annotation objects."""
+    """
+    Write one page's KindPDF annotations as native PDF annotation objects.
+
+    Turned pages (B-09): the browser sends positions as the page is SHOWN
+    (including its rotation), but PDF annotations are stored on the unturned
+    page. `to_pdf` converts every point; text boxes are also told to turn their
+    text so it reads upright, and images are placed in the converted box.
+    Must be called after the page's final rotation has been set.
+    """
     import base64
+    to_pdf = page.derotation_matrix          # identity on an unturned page
     for ann in page_annotations:
         ann_type  = ann.get('type')
         color_rgb = parse_color(ann.get('color', '#000000'))
@@ -572,13 +581,16 @@ def _write_annotations(page, page_annotations):
             rects = ann.get('rects', [])
             if not rects:
                 continue
+            # Quads keep the on-screen orientation, so lines run the way the
+            # user saw them even on a turned page.
             if ann_type == 'strikethrough':
                 quads = [fitz.Rect(r['x'], r['y'] + r['h'] * _STRIKE_TOP_TRIM,
-                                   r['x'] + r['w'], r['y'] + r['h']).quad for r in rects]
+                                   r['x'] + r['w'], r['y'] + r['h']).quad * to_pdf for r in rects]
                 annot = page.add_strikeout_annot(quads)
                 annot.set_info(subject=_STRIKE_MARKER)
             else:
-                quads = [fitz.Rect(r['x'], r['y'], r['x'] + r['w'], r['y'] + r['h']).quad for r in rects]
+                quads = [fitz.Rect(r['x'], r['y'], r['x'] + r['w'], r['y'] + r['h']).quad * to_pdf
+                         for r in rects]
                 annot = (page.add_highlight_annot(quads) if ann_type == 'highlight'
                          else page.add_underline_annot(quads))
             annot.set_colors(stroke=color_rgb)
@@ -589,7 +601,7 @@ def _write_annotations(page, page_annotations):
         elif ann_type == 'pen':
             points = ann.get('points', [])
             if len(points) >= 2:
-                ink = page.add_ink_annot([[(p['x'], p['y']) for p in points]])
+                ink = page.add_ink_annot([[tuple(fitz.Point(p['x'], p['y']) * to_pdf) for p in points]])
                 ink.set_colors(stroke=color_rgb)
                 ink.set_border(width=ann.get('width', 2))
                 ink.update()
@@ -605,10 +617,10 @@ def _write_annotations(page, page_annotations):
             box_w     = max(max_chars * font_size * 0.55 + 16, 80)
             box_h     = len(lines) * font_size * 1.4 + 10
             tb = page.add_freetext_annot(
-                fitz.Rect(x, y, x + box_w, y + box_h), text,
+                fitz.Rect(x, y, x + box_w, y + box_h) * to_pdf, text,
                 fontsize=font_size,
                 fontname=base14_fontname(ann.get('fontFamily'), ann.get('isBold'), ann.get('isItalic')),
-                text_color=color_rgb, fill_color=None, rotate=0, align=0,
+                text_color=color_rgb, fill_color=None, rotate=page.rotation, align=0,
             )
             style = {
                 'fontSize': font_size, 'fontFamily': ann.get('fontFamily') or '',
@@ -621,7 +633,8 @@ def _write_annotations(page, page_annotations):
         elif ann_type == 'sticky':
             text = ann.get('text', '')
             if text:
-                sticky = page.add_text_annot(fitz.Point(ann.get('x', 0), ann.get('y', 0)), text, icon='Note')
+                sticky = page.add_text_annot(fitz.Point(ann.get('x', 0), ann.get('y', 0)) * to_pdf,
+                                             text, icon='Note')
                 sticky.set_colors(stroke=(0.99, 0.85, 0.20))
                 sticky.update()
 
@@ -630,7 +643,7 @@ def _write_annotations(page, page_annotations):
             if data_url and ',' in data_url:
                 x, y = ann.get('x', 0), ann.get('y', 0)
                 rect = fitz.Rect(x, y, x + ann.get('width', 200), y + ann.get('height', 80))
-                page.insert_image(rect, stream=base64.b64decode(data_url.split(',', 1)[1]),
+                page.insert_image(rect * to_pdf, stream=base64.b64decode(data_url.split(',', 1)[1]),
                                   keep_proportion=False)
 
 
@@ -787,6 +800,8 @@ def get_annotations(filename):
         for page_idx in range(doc.page_count):
             page = doc[page_idx]
             page_num = page_idx + 1
+            # Convert from the unturned PDF page to the page as shown (B-09).
+            to_view = page.rotation_matrix
             for ann_idx, annot in enumerate(page.annots()):
                 kind = TYPE_MAP.get(annot.type[0])
                 if kind is None:
@@ -801,11 +816,13 @@ def get_annotations(filename):
                 }
                 subject = info.get('subject', '') or ''
 
+                shown = annot.rect * to_view   # bounding box as shown on screen
+
                 if kind == 'sticky':
-                    ann_obj.update(x=annot.rect.x0, y=annot.rect.y0, fontSize=12)
+                    ann_obj.update(x=shown.x0, y=shown.y0, fontSize=12)
 
                 elif kind == 'textbox':
-                    ann_obj.update(x=annot.rect.x0, y=annot.rect.y0, fontSize=14)
+                    ann_obj.update(x=shown.x0, y=shown.y0, fontSize=14)
                     if subject.startswith(_TEXTBOX_STYLE_PREFIX):
                         try:
                             style = json.loads(subject[len(_TEXTBOX_STYLE_PREFIX):])
@@ -824,11 +841,11 @@ def get_annotations(filename):
                             pass
 
                 elif kind in ('highlight', 'underline', 'strikethrough'):
-                    verts = annot.vertices
+                    verts = [tuple(fitz.Point(v) * to_view) for v in (annot.vertices or [])]
                     if verts:
                         rects = _annot_quads_to_rects(verts)
                     else:
-                        r = annot.rect
+                        r = shown
                         rects = [{'x': r.x0, 'y': r.y0, 'w': r.x1 - r.x0, 'h': r.y1 - r.y0}]
                     if kind == 'strikethrough' and subject == _STRIKE_MARKER:
                         # Undo the save-time trim so the on-screen rect covers the full text height.
@@ -842,7 +859,8 @@ def get_annotations(filename):
                     points = []
                     for stroke in (annot.vertices or []):
                         for pt in stroke:
-                            points.append({'x': pt[0], 'y': pt[1]})
+                            v = fitz.Point(pt) * to_view
+                            points.append({'x': v.x, 'y': v.y})
                     ann_obj['points'] = points
                     ann_obj['width'] = annot.border.get('width', 2)
 

@@ -31,6 +31,7 @@ import FormOverlay    from './FormOverlay';
 import ButtonOverlay  from './ButtonOverlay';
 import MessageDialog  from './MessageDialog';
 import { apiFetch, pdfPasswordHeaders } from '../api';
+import { rotateAnnotationHistory } from '../rotateAnnotations';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
   'pdfjs-dist/build/pdf.worker.mjs',
@@ -650,6 +651,26 @@ const [openStickyId, setOpenStickyId] = useState(null);
     pageHistory.present !== cleanMarker.page ||
     formTouched
   );
+  // ── Keep annotations on the page when a page is turned (B-09) ─────────────
+  // Annotations are stored as they appear on screen. When a page's extra
+  // rotation changes (Rotate, or Undo / Redo in page mode), move that page's
+  // annotations in every undo snapshot so they stay on the same words.
+  // appliedRotationsRef = the rotations the stored annotations currently match.
+  const appliedRotationsRef = useRef({});
+  useEffect(() => {
+    const target  = pageRotations || {};
+    const applied = appliedRotationsRef.current;
+    const changes = {};
+    new Set([...Object.keys(target), ...Object.keys(applied)]).forEach(page => {
+      const from = applied[page] || 0;
+      const to   = target[page]  || 0;
+      if (from !== to) changes[page] = { from, to };
+    });
+    if (Object.keys(changes).length === 0) return;
+    appliedRotationsRef.current = { ...target };
+    setAnnotationHistory(prev => rotateAnnotationHistory(prev, changes, pageDimensions));
+  }, [pageRotations, pageDimensions]);
+
   const markSaved = useCallback(() => {
     setCleanMarker({ ann: annotationHistory.present, page: pageHistory.present, form: formValues });
     setUnsavedMerge(false);
@@ -682,6 +703,7 @@ const [openStickyId, setOpenStickyId] = useState(null);
     // Reset page management state whenever a new PDF loads
     const startPageState = { pageOrder: [], pageRotations: {} };
     setPageHistory({ past: [], present: startPageState, future: [] });
+    appliedRotationsRef.current = {};   // new file: no page turns applied yet (B-09)
     setSelectedPages(new Set());
     setPageManagementMode(false);
 
@@ -798,7 +820,8 @@ const [openStickyId, setOpenStickyId] = useState(null);
           try {
             const pg = await doc.getPage(i);
             const vp = pg.getViewport({ scale: 1, rotation: 0 });
-            dims[i] = { width: vp.width, height: vp.height };
+            // rotate = the turn the PDF file itself already has (used by B-09)
+            dims[i] = { width: vp.width, height: vp.height, rotate: pg.rotate || 0 };
           } catch (_) { /* skip — FormOverlay silently skips pages without dims */ }
         }
         if (!cancelled) setPageDimensions(dims);

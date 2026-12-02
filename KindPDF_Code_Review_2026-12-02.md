@@ -38,6 +38,13 @@ Fixed and tested (33 automated backend checks + 24 automated browser checks, all
 
 **F-25 detail:** the click that placed a text box also "clicked the page", which deselected the new box and hid the Font / B / I / U controls until you clicked the box again. Fixed.
 
+**F-26 (Dec 2, after sessions 1–4): fillable form text boxes couldn't be typed into. FIXED.** Checkboxes and drop-down lists worked, but clicking a text field never put the cursor in it. Cause: the drag-to-scroll handler on the page area (`handlePanMouseDown` in PDFViewer.js) called `preventDefault()` on every mouse-down when no tool was selected, which stops a text field from getting focus. Fix: that handler now ignores mouse-downs on inputs, selects, text areas, buttons, labels and links. Tested in the running app: typed a name, ticked a box, picked from a list, saved to My Files; the saved PDF holds all three values.
+
+**B-09 (Dec 2): notes, highlights, drawings and signatures on turned pages. FIXED.**
+- *Saving:* `_write_annotations` converts every on-screen position with `page.derotation_matrix` (called after the page's final rotation is set). Text boxes get `rotate=page.rotation` so they read upright. `get_annotations` converts back with `page.rotation_matrix`. Quads keep the on-screen orientation, so cross-out and underline lines run the way the user saw them.
+- *On screen:* new `frontend/src/rotateAnnotations.js`. When a page's extra rotation changes (Rotate, or page-mode Undo/Redo), an effect in PDFViewer.js moves that page's annotations in every undo snapshot. Text boxes, sticky notes and signatures stay upright and follow the page; highlights and drawings turn with it. `pageDimensions` now also stores the file's own rotation (`rotate`).
+- *Tested:* 32 backend checks (file turned 0°/90° × user turn 0/90/180/270; drawing, signature, cross-out positions in the saved PDF, plus save → reopen round trip). The same test fails on the old code. Browser test: a drawing turns with the page, Undo puts it back, and the saved PDF matches. The earlier 33 backend + 24 browser checks still pass.
+
 **Next up:** Session 5–6 (F-09 performance, F-10 touch support).
 
 ---
@@ -465,7 +472,7 @@ Why wait:
 | 1 ✅ | F-02, F-01, F-14 | Stop data loss |
 | 2 ✅ | Backend `build_output_doc` helper, F-03, F-04, F-05, B-03, B-01 | All outputs include the user's edits |
 | 3 ✅ | F-11, F-12, B-02, B-07, B-12, B-13 | Plain-English errors everywhere; quick fixes |
-| 4 ✅ | F-22, F-23, F-06, F-07, F-08, F-15, F-13 (+ F-24, F-25) | Sign in from the home screen, Italic, usability bugs, Save to My Files |
+| 4 ✅ | F-22, F-23, F-06, F-07, F-08, F-15, F-13 (+ F-24, F-25, F-26, B-09) | Sign in from the home screen, Italic, usability bugs, Save to My Files |
 | 5–6 | F-09, F-10 | Performance and touch support (biggest jobs) |
 | 7 | F-21, B-16, D-05 | Refactor plus tests, so future work is safer |
 | 8 | §2 checklist | Rebuild the `.exe` properly |

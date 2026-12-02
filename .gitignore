@@ -44,3 +44,4 @@ git_log.txt
 copy_for_review.bat
 .git_broken/
 backend/venv_broken/
+commit_message.txt
