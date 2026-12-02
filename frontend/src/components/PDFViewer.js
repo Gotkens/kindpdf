@@ -339,7 +339,18 @@ function annotationHitTest(ann, normX, normY, normRadius) {
 // COMPONENT
 // ============================================================
 
-export default function PDFViewer({ pdfUrl, pdfName, pdfFilename, onClose }) {
+export default function PDFViewer({
+  pdfUrl,
+  pdfName,
+  pdfFilename,
+  onClose,
+  // Phase 2.1 auth props — passed through to Toolbar; not yet used inside PDFViewer itself
+  currentUser,
+  onSignInClick,
+  onSignOutClick,
+  // Phase 2.2 file storage props — passed through to Toolbar
+  onMyFilesClick,
+}) {
 
   // ── Internal copies of props so that merge can reload the PDF without
   //    requiring the parent (App.js) to change. After a merge the viewer
@@ -439,6 +450,9 @@ export default function PDFViewer({ pdfUrl, pdfName, pdfFilename, onClose }) {
   const [searchQuery, setSearchQuery] = useState('');
   const [allMatches, setAllMatches] = useState([]);
   const [searchMatchIndex, setSearchMatchIndex] = useState(0);
+  // True only after the user presses Enter and a search has run.
+  // Resets to false whenever the user changes the input or clears.
+  const [searchExecuted, setSearchExecuted] = useState(false);
 
   // ── Phase 1.4 patch: Form calculation engine ──────────────────────────────
   // Whenever formValues changes (user types in a source field), re-run all
@@ -1056,7 +1070,35 @@ const [openStickyId, setOpenStickyId] = useState(null);
   const totalMatchCount = allMatches.reduce((sum, m) => sum + m.rects.length, 0);
   const handleSearchNext = () => { if (!totalMatchCount) return; const n = (searchMatchIndex + 1) % totalMatchCount; setSearchMatchIndex(n); scrollToMatch(n); };
   const handleSearchPrev = () => { if (!totalMatchCount) return; const p = (searchMatchIndex - 1 + totalMatchCount) % totalMatchCount; setSearchMatchIndex(p); scrollToMatch(p); };
-  const handleSearchClear = () => { setSearchQuery(''); setAllMatches([]); setSearchMatchIndex(0); clearAllHighlights(); };
+  // Called when the user types in the search box.
+  // Resets searchExecuted so the status shows "Press Enter to search" immediately.
+  const handleSearchChange = useCallback((val) => {
+    setSearchQuery(val);
+    setSearchExecuted(false);
+  }, []);
+
+  // Called when the user presses Enter.
+  // Always clears previous results first, then runs a fresh search.
+  const handleSearchSubmit = useCallback(() => {
+    clearAllHighlights();
+    setAllMatches([]);
+    setSearchMatchIndex(0);
+    if (!searchQuery.trim()) {
+      setSearchExecuted(false);
+      return;
+    }
+    setSearchExecuted(true);
+    runSearch(searchQuery);
+  }, [searchQuery, clearAllHighlights, runSearch]);
+
+  // Called when the user clicks ✕ — fully resets all search state.
+  const handleSearchClear = () => {
+    setSearchQuery('');
+    setAllMatches([]);
+    setSearchMatchIndex(0);
+    setSearchExecuted(false);
+    clearAllHighlights();
+  };
 
 
   // ============================================================
@@ -2119,8 +2161,13 @@ else if (activeTool === 'sticky') {
         onToggleSidebar={() => setSidebarOpen(o => !o)} onClose={onClose} pdfName={pdfName}
         onProtectUnlock={() => setPasswordModalOpen(true)}
         onPrint={handlePrint}
-        searchQuery={searchQuery} onSearchChange={setSearchQuery}
-        onSearchSubmit={() => allMatches.length > 0 ? handleSearchNext() : runSearch(searchQuery)}
+        currentUser={currentUser}
+        onSignInClick={onSignInClick}
+        onSignOutClick={onSignOutClick}
+        onMyFilesClick={onMyFilesClick}
+        searchQuery={searchQuery} onSearchChange={handleSearchChange}
+        onSearchSubmit={handleSearchSubmit}
+        searchExecuted={searchExecuted}
         searchMatchCount={totalMatchCount} searchMatchIndex={searchMatchIndex}
         onSearchNext={handleSearchNext} onSearchPrev={handleSearchPrev} onSearchClear={handleSearchClear}
       />

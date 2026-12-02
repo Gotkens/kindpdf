@@ -1,20 +1,99 @@
 // frontend/src/App.js
 // KindPDF — Root component
 // Controls whether we show the home screen or the PDF viewer.
+// Phase 2.1: Added user auth state, AuthModal, and success/info banners.
+// PWA:       Added beforeinstallprompt listener and install banner.
 
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import HomeScreen from './components/HomeScreen';
 import PDFViewer from './components/PDFViewer';
+import AuthModal from './components/AuthModal';
+import MyFilesModal from './components/MyFilesModal';
 
 function App() {
-  // When a PDF is loaded, we store its URL and name here.
+  // ── PDF state ─────────────────────────────────────────────────────────────
   // null means no PDF is open — show the home screen.
-  const [pdfFile, setPdfFile] = useState(null);  // URL to fetch from backend
-  const [pdfName, setPdfName] = useState('');    // Display name for the title bar
+  const [pdfFile, setPdfFile]         = useState(null);   // URL to fetch from backend
+  const [pdfName, setPdfName]         = useState('');     // Display name for the title bar
+  const [pdfFilename, setPdfFilename] = useState('');     // Backend filename (UUID-prefixed)
 
-  // Store the backend filename so PDFViewer can send it back for save-annotations
-  const [pdfFilename, setPdfFilename] = useState('');
+  // ── Auth state (Phase 2.1) ────────────────────────────────────────────────
+  const [currentUser, setCurrentUser]       = useState(null);         // { email, display_name } or null
+  const [showAuthModal, setShowAuthModal]   = useState(false);
+  const [authModalView, setAuthModalView]   = useState('signin');     // 'signin' | 'register'
 
+  // ── My Files modal (Phase 2.2) ────────────────────────────────────────────
+  const [showMyFilesModal, setShowMyFilesModal] = useState(false);
+
+  // ── PWA install prompt ────────────────────────────────────────────────────
+  // The browser fires 'beforeinstallprompt' when the app meets PWA criteria
+  // and hasn't been installed yet. We capture the event so we can trigger
+  // the native install dialog when the user clicks our "Install" button.
+  const [installPrompt, setInstallPrompt]       = useState(null);
+  const [showInstallBanner, setShowInstallBanner] = useState(false);
+
+  // ── Top-of-screen success banner ──────────────────────────────────────────
+  // Shows a green banner for 3 seconds after successful sign-in or registration.
+  const [successBanner, setSuccessBanner] = useState('');
+  const bannerTimerRef = useRef(null);
+
+  // Helper: show a success banner for 3 seconds, then hide it
+  const showSuccessBanner = (message) => {
+    if (bannerTimerRef.current) clearTimeout(bannerTimerRef.current);
+    setSuccessBanner(message);
+    bannerTimerRef.current = setTimeout(() => setSuccessBanner(''), 3000);
+  };
+
+  // ── Hydrate auth state on first load ─────────────────────────────────────
+  // Call GET /api/auth/me — if a session cookie already exists, restore the user.
+  useEffect(() => {
+    fetch('/api/auth/me', { credentials: 'same-origin' })
+      .then((r) => r.json())
+      .then((data) => {
+        if (data.user_id) {
+          setCurrentUser({ email: data.email, display_name: data.display_name });
+        }
+      })
+      .catch(() => {
+        // Network error on startup — ignore; user will just be logged out
+      });
+  }, []);
+
+  // ── PWA install prompt listener ───────────────────────────────────────────
+  useEffect(() => {
+    const handleBeforeInstall = (e) => {
+      // Prevent the browser's default mini-infobar
+      e.preventDefault();
+      // Save the event so we can trigger it from our own button
+      setInstallPrompt(e);
+      setShowInstallBanner(true);
+    };
+
+    const handleAppInstalled = () => {
+      // Hide the banner once the user installs via any method
+      setShowInstallBanner(false);
+      setInstallPrompt(null);
+    };
+
+    window.addEventListener('beforeinstallprompt', handleBeforeInstall);
+    window.addEventListener('appinstalled', handleAppInstalled);
+
+    return () => {
+      window.removeEventListener('beforeinstallprompt', handleBeforeInstall);
+      window.removeEventListener('appinstalled', handleAppInstalled);
+    };
+  }, []);
+
+  const handleInstallClick = () => {
+    if (!installPrompt) return;
+    installPrompt.prompt();
+    installPrompt.userChoice.then(() => {
+      setInstallPrompt(null);
+      setShowInstallBanner(false);
+    });
+  };
+
+  // ── PDF handlers ──────────────────────────────────────────────────────────
   // Called by HomeScreen when the user successfully uploads a PDF.
   // filename = the unique name the backend assigned
   // originalName = the human-readable filename (e.g. "my-contract.pdf")
@@ -31,18 +110,161 @@ function App() {
     setPdfFilename('');
   };
 
+  // ── Auth handlers ─────────────────────────────────────────────────────────
+  const handleSignInClick = () => {
+    setAuthModalView('signin');
+    setShowAuthModal(true);
+  };
+
+  const handleSignOutClick = async () => {
+    try {
+      await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
+    } catch {
+      // If the network call fails we still clear local state
+    }
+    setCurrentUser(null);
+  };
+
+  // Called by AuthModal on successful login or registration
+  const handleAuthSuccess = ({ email, display_name, message }) => {
+    setCurrentUser({ email, display_name });
+    showSuccessBanner(message);
+
+    // If a PDF was already open before the user signed in, silently claim it so
+    // it appears in My Files. Fire-and-forget — any failure is swallowed so the
+    // login success flow is never interrupted or affected.
+    if (pdfFilename) {
+      fetch('/api/files/claim', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ filename: pdfFilename }),
+      }).catch(() => {});
+    }
+  };
+
+  // ── My Files handlers (Phase 2.2) ─────────────────────────────────────────
+  // Called when the user clicks "Open" on a file in the My Files modal.
+  // Closes the modal and opens the PDF in the viewer — identical to uploading.
+  const handleOpenFileFromLibrary = (storedFilename, originalName) => {
+    setPdfFile(`/api/pdf/${storedFilename}`);
+    setPdfName(originalName);
+    setPdfFilename(storedFilename);
+    setShowMyFilesModal(false);
+  };
+
   return (
-    <div className="min-h-screen bg-gray-50">
+    <div className="min-h-screen bg-gray-50 relative">
+
+      {/* ── PWA install banner — full-width, top of screen ───────────────────
+          Only appears when the browser signals the app can be installed.
+          Dismissible with ✕. Disappears automatically after install.
+      ── */}
+      {showInstallBanner && (
+        <div
+          role="banner"
+          className="fixed top-0 left-0 right-0 z-40 bg-blue-600 text-white px-4 py-3 shadow-md"
+        >
+          <div className="max-w-5xl mx-auto flex flex-col sm:flex-row items-start sm:items-center gap-3">
+
+            {/* Left: icon + message */}
+            <div className="flex items-start gap-3 flex-1">
+              {/* Download / install icon */}
+              <svg
+                className="w-5 h-5 flex-shrink-0 mt-0.5"
+                fill="none" stroke="currentColor" viewBox="0 0 24 24"
+                aria-hidden="true"
+              >
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
+                  d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+              </svg>
+              <p className="text-base leading-snug">
+                Install KindPDF on your device for quick access — works like a desktop app.
+              </p>
+            </div>
+
+            {/* Right: Install button + dismiss */}
+            <div className="flex items-center gap-2 flex-shrink-0">
+              <button
+                onClick={handleInstallClick}
+                title="Install KindPDF as a desktop app"
+                className="flex items-center gap-1.5 px-4 py-2 border-2 border-white text-white font-semibold text-base rounded-lg hover:bg-blue-700 transition-colors"
+              >
+                {/* Download icon */}
+                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
+                    d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+                </svg>
+                Install
+              </button>
+
+              <button
+                onClick={() => setShowInstallBanner(false)}
+                title="Dismiss this message"
+                aria-label="Dismiss install prompt"
+                className="p-1.5 rounded-lg text-blue-200 hover:text-white hover:bg-blue-700 transition-colors"
+              >
+                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                </svg>
+              </button>
+            </div>
+
+          </div>
+        </div>
+      )}
+
+      {/* ── Green success banner — floats above everything ─────────────────── */}
+      {successBanner && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed top-0 left-0 right-0 z-50 flex justify-center pt-4 px-4 pointer-events-none"
+        >
+          <div className="bg-green-600 text-white text-base font-semibold px-6 py-3 rounded-xl shadow-lg flex items-center gap-2 pointer-events-auto">
+            {/* Checkmark icon */}
+            <svg className="w-5 h-5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M5 13l4 4L19 7" />
+            </svg>
+            {successBanner}
+          </div>
+        </div>
+      )}
+
+      {/* ── Main content: home screen or PDF viewer ───────────────────────── */}
       {pdfFile ? (
         <PDFViewer
           pdfUrl={pdfFile}
           pdfName={pdfName}
           pdfFilename={pdfFilename}
           onClose={handleClose}
+          currentUser={currentUser}
+          onSignInClick={handleSignInClick}
+          onSignOutClick={handleSignOutClick}
+          onMyFilesClick={() => setShowMyFilesModal(true)}
         />
       ) : (
-        <HomeScreen onPdfLoaded={handlePdfLoaded} />
+        <HomeScreen
+          onPdfLoaded={handlePdfLoaded}
+          currentUser={currentUser}
+          onMyFilesClick={() => setShowMyFilesModal(true)}
+        />
       )}
+
+      {/* ── Auth modal — rendered at root level, sits above everything ────── */}
+      <AuthModal
+        isOpen={showAuthModal}
+        onClose={() => setShowAuthModal(false)}
+        initialView={authModalView}
+        onAuthSuccess={handleAuthSuccess}
+      />
+
+      {/* ── My Files modal — Phase 2.2 ────────────────────────────────────── */}
+      <MyFilesModal
+        isOpen={showMyFilesModal}
+        onClose={() => setShowMyFilesModal(false)}
+        onOpenFile={handleOpenFileFromLibrary}
+      />
     </div>
   );
 }

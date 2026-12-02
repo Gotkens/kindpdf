@@ -28,8 +28,11 @@ services:
       - "5000:5000"
     environment:
       FLASK_ENV: production
-      # Database URL — used when database features are added in Phase 2.
+      # Database URL — user accounts + My Files (Phase 2.1/2.2).
       DATABASE_URL: postgresql://kindpdf:kindpdf_password@db:5432/kindpdf
+      # Signs the sign-in cookie. CHANGE THIS to a long random value before
+      # exposing KindPDF to the internet (e.g. output of: python -c "import secrets;print(secrets.token_hex(32))").
+      SECRET_KEY: change-me-to-a-long-random-string
     volumes:
       # Named volume keeps uploaded PDFs alive across container restarts.
       - pdf_uploads:/app/uploads
@@ -55,9 +58,7 @@ services:
       - kindpdf-net
 
   # ── PostgreSQL database ───────────────────────────────────────────────────
-  # The app does not use the database yet (Phase 1 uses the filesystem).
-  # It is included here so the full stack is ready for Phase 2 features
-  # (user accounts, saved files, etc.) without any additional setup.
+  # Stores user accounts and the My Files library (Phase 2.1 / 2.2).
   db:
     image: postgres:16-alpine
     container_name: kindpdf-db

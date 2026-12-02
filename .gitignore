@@ -30,3 +30,11 @@ backend/uploads/
 # Internal development notes — not relevant to public repo
 *Starter_Prompt*
 *starter_prompt*
+# Backend instance folder — local SQLite database and the session secret key. Never upload.
+backend/instance/
+
+# Generated upload/output PDFs
+backend/uploads/
+
+# Review helper output
+_review_copy/

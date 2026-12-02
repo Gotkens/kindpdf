@@ -7,7 +7,7 @@
 
 import React, { useState, useCallback } from 'react';
 
-function HomeScreen({ onPdfLoaded }) {
+function HomeScreen({ onPdfLoaded, currentUser, onMyFilesClick }) {
   const [isDragging, setIsDragging] = useState(false);  // Highlight drop zone when dragging
   const [isLoading, setIsLoading] = useState(false);    // Show spinner during upload
   const [errorMessage, setErrorMessage] = useState(''); // Plain English errors
@@ -204,6 +204,24 @@ function HomeScreen({ onPdfLoaded }) {
                 <p className="font-semibold text-red-800 text-lg">Oops — something went wrong</p>
                 <p className="text-red-700 mt-1">{errorMessage}</p>
               </div>
+            </div>
+          )}
+
+          {/* ── My Files link — only shown when logged in ── */}
+          {currentUser && (
+            <div className="mt-6 text-center">
+              <button
+                onClick={onMyFilesClick}
+                title="View and open your saved PDF files"
+                className="inline-flex items-center gap-2 text-blue-600 hover:text-blue-800 underline underline-offset-2 text-base font-medium transition-colors"
+              >
+                {/* Folder icon */}
+                <svg className="w-5 h-5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
+                    d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V7z" />
+                </svg>
+                Or open a file from My Files
+              </button>
             </div>
           )}
 

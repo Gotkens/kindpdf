@@ -21,6 +21,12 @@ function Toolbar({
   pdfName,           // Filename to display in the toolbar
   onProtectUnlock,   // Callback: open the Password Settings modal (Phase 1.6)
   onPrint,           // Callback: print the PDF via hidden iframe (Phase 1.7)
+  // Auth props (Phase 2.1)
+  currentUser,       // { email, display_name } or null
+  onSignInClick,     // Callback: open AuthModal on Sign In view
+  onSignOutClick,    // Callback: sign out the current user
+  // File storage props (Phase 2.2)
+  onMyFilesClick,    // Callback: open My Files modal
   // Search props
   searchQuery,         // Current search text
   onSearchChange,      // Callback: user typed in search box
@@ -30,7 +36,22 @@ function Toolbar({
   onSearchNext,        // Callback: jump to next match
   onSearchPrev,        // Callback: jump to previous match
   onSearchClear,       // Callback: clear search and remove highlights
+  searchExecuted,      // True after the user pressed Enter and a search ran; false while typing
 }) {
+  // Derive a 1–2 letter avatar from display_name or email prefix
+  const getInitials = (user) => {
+    const name = user.display_name || user.email.split('@')[0];
+    return name
+      .split(' ')
+      .map((part) => part[0])
+      .join('')
+      .toUpperCase()
+      .slice(0, 2);
+  };
+
+  // The label shown next to the avatar (display name or email prefix)
+  const getDisplayLabel = (user) =>
+    user.display_name || user.email.split('@')[0];
   // Local state for the page number input field
   const [pageInputValue, setPageInputValue] = useState(currentPage);
 
@@ -151,8 +172,8 @@ function Toolbar({
           )}
         </div>
 
-        {/* Match count + prev/next — only show when there are results */}
-        {searchMatchCount > 0 && (
+        {/* Match count + prev/next — only visible after a search ran and found results */}
+        {searchExecuted && searchMatchCount > 0 && (
           <>
             <span className="text-sm text-gray-500 whitespace-nowrap px-1">
               {searchMatchIndex + 1} of {searchMatchCount}
@@ -180,9 +201,15 @@ function Toolbar({
           </>
         )}
 
-        {/* No results message */}
-        {searchQuery && searchMatchCount === 0 && (
-          <span className="text-sm text-gray-400 whitespace-nowrap px-1">No matches</span>
+        {/* Status messages — three distinct states:
+            1. User is typing but hasn't searched yet → hint in neutral gray
+            2. Search ran and found matches          → "X of Y" counter above
+            3. Search ran and found nothing          → gentle "No results found" */}
+        {searchQuery && !searchExecuted && (
+          <span className="text-sm text-gray-400 whitespace-nowrap px-1">Press Enter to search</span>
+        )}
+        {searchExecuted && searchMatchCount === 0 && (
+          <span className="text-sm text-gray-400 whitespace-nowrap px-1">No results found</span>
         )}
       </div>
 
@@ -323,6 +350,77 @@ function Toolbar({
         </svg>
         <span className="hidden sm:inline">Print</span>
       </button>
+
+      {/* Divider */}
+      <div className="w-px h-8 bg-gray-200 mx-1 hidden sm:block" aria-hidden="true" />
+
+      {/* ── Auth Controls (Phase 2.1) ── */}
+      {currentUser ? (
+        /* Logged-in state: avatar circle + display name + Sign Out button */
+        <div className="flex items-center gap-2">
+          {/* Avatar circle with user initials */}
+          <div
+            className="w-8 h-8 rounded-full bg-blue-600 flex items-center justify-center flex-shrink-0"
+            aria-hidden="true"
+            title={currentUser.email}
+          >
+            <span className="text-white text-xs font-bold select-none">
+              {getInitials(currentUser)}
+            </span>
+          </div>
+
+          {/* Display name (hidden on very small screens) */}
+          <span className="hidden md:block text-sm font-medium text-gray-700 max-w-[120px] truncate"
+            title={getDisplayLabel(currentUser)}>
+            {getDisplayLabel(currentUser)}
+          </span>
+
+          {/* My Files button (Phase 2.2) */}
+          <button
+            onClick={onMyFilesClick}
+            title="View and open your saved PDF files"
+            aria-label="My Files"
+            className="flex items-center gap-1.5 px-3 py-2 rounded-lg text-gray-700 hover:bg-gray-100 transition-colors text-sm font-medium"
+          >
+            {/* Folder icon */}
+            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
+                d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V7z" />
+            </svg>
+            <span className="hidden sm:inline">My Files</span>
+          </button>
+
+          {/* Sign Out button */}
+          <button
+            onClick={onSignOutClick}
+            title="Sign out of your account"
+            aria-label="Sign out"
+            className="flex items-center gap-1.5 px-3 py-2 rounded-lg text-gray-600 hover:bg-gray-100 transition-colors text-sm font-medium"
+          >
+            {/* Door-exit icon */}
+            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
+                d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" />
+            </svg>
+            <span className="hidden sm:inline">Sign Out</span>
+          </button>
+        </div>
+      ) : (
+        /* Logged-out state: subtle Sign In button */
+        <button
+          onClick={onSignInClick}
+          title="Sign in to save your files to the cloud"
+          aria-label="Sign in to KindPDF"
+          className="flex items-center gap-1.5 px-3 py-2 rounded-lg border border-gray-300 text-gray-700 hover:bg-gray-50 transition-colors text-sm font-medium"
+        >
+          {/* Person icon */}
+          <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
+              d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
+          </svg>
+          <span>Sign In</span>
+        </button>
+      )}
 
     </div>
   );

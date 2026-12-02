@@ -5,35 +5,219 @@
 # Phase 1.4: Form filling added (AcroForm read + save, XFA detection)
 # Phase 1.5: Page management added (reorder, delete, rotate, extract, merge)
 # Phase 1.6: Password protect / unlock added
+# Phase 2.1: User accounts + auth (Flask-Login, SQLAlchemy, SQLite dev fallback)
+# Phase 2.2: File storage ("My Files") + claim-on-login endpoint
+#
+# RESTORED Dec 2, 2026: the local copy of this file was lost. This version is the
+# GitHub copy (Mar 30, 2026) with Phase 2.1 / 2.2 / session-7 backend work rebuilt
+# from the CLAUDE.md session notes so it matches the April 17 frontend.
 #
 # Routes:
-#   GET  /api/hello                    — health check (Phase 0)
-#   POST /api/upload                   — receive a PDF, return it for viewing
-#   GET  /api/pdf/<filename>           — serve a stored PDF file
-#   POST /api/save-annotations         — embed annotations + apply page ops, return for download
-#   GET  /api/annotations/<filename>   — read existing native PDF annotations for round-trip loading
-#   POST /api/extract-pages            — extract selected pages into a new PDF
-#   POST /api/merge-pdf                — merge a second PDF into the current one at a given position
-#   GET  /api/form-fields/<filename>   — read AcroForm widgets (or detect XFA) for form filling
-#   POST /api/save-form                — write filled field values and return the completed PDF
-#   POST /api/protect-pdf              — save a password-protected copy of a PDF (AES-256)
-#   POST /api/unlock-pdf               — remove password protection from a PDF
+#   GET    /api/hello                    — health check (Phase 0)
+#   POST   /api/upload                   — receive a PDF (adds to My Files when signed in)
+#   GET    /api/pdf/<filename>           — serve a stored PDF file
+#   POST   /api/save-annotations         — embed annotations + apply page ops, return for download
+#   GET    /api/annotations/<filename>   — read existing native PDF annotations for round-trip loading
+#   POST   /api/extract-pages            — extract selected pages into a new PDF
+#   POST   /api/merge-pdf                — merge a second PDF into the current one at a given position
+#   GET    /api/form-fields/<filename>   — read AcroForm widgets (or detect XFA) for form filling
+#   POST   /api/save-form                — write filled field values and return the completed PDF
+#   POST   /api/protect-pdf              — save a password-protected copy of a PDF (AES-256)
+#   POST   /api/unlock-pdf               — remove password protection from a PDF
+#   GET    /api/files                    — list the signed-in user's files (newest first)
+#   DELETE /api/files/<id>               — delete one of the user's files (disk + database)
+#   PATCH  /api/files/<id>/rename        — change a file's display name
+#   POST   /api/files/<id>/save          — overwrite a stored file with a new version
+#   POST   /api/files/claim              — add an already-uploaded file to the user's My Files
+#   POST   /api/auth/register            — create an account (email + password)
+#   POST   /api/auth/login               — sign in
+#   POST   /api/auth/logout              — sign out
+#   GET    /api/auth/me                  — who is signed in? (always 200; user_id null if nobody)
+#   POST   /api/auth/google              — stub (501 "coming soon")
+#   POST   /api/auth/apple               — stub (501 "coming soon")
 
 import os
 import re
+import secrets
+import time
 import uuid
+from datetime import datetime, timezone
+
 from flask import Flask, request, jsonify, send_from_directory
 from flask_cors import CORS
+from flask_login import (
+    LoginManager, UserMixin, current_user, login_required, login_user, logout_user,
+)
+from flask_sqlalchemy import SQLAlchemy
+from werkzeug.security import check_password_hash, generate_password_hash
 from werkzeug.utils import secure_filename
 
 app = Flask(__name__)
 
-# Allow requests from the React frontend on port 3000
-CORS(app)
+# supports_credentials=True lets the session cookie travel with cross-origin
+# requests if the frontend is ever served from a different origin. In dev the
+# CRA proxy and in Docker the nginx proxy make everything same-origin anyway.
+CORS(app, supports_credentials=True)
 
 # Folder where uploaded PDFs are temporarily stored
 UPLOAD_FOLDER = os.path.join(os.path.dirname(__file__), 'uploads')
 os.makedirs(UPLOAD_FOLDER, exist_ok=True)
+
+
+# ============================================================
+# CONFIG — secret key + database (Phase 2.1)
+# ============================================================
+
+def _load_secret_key():
+    """
+    Return the key Flask uses to sign session cookies.
+
+    Order of preference:
+      1. SECRET_KEY environment variable (set this in production / Docker).
+      2. A random key stored in instance/secret_key (created on first run and
+         reused afterwards, so sign-ins survive restarts and every Gunicorn
+         worker uses the same key).
+    The instance/ folder is git-ignored — the key never goes to GitHub.
+    """
+    env_key = os.environ.get('SECRET_KEY', '').strip()
+    if env_key:
+        return env_key
+
+    os.makedirs(app.instance_path, exist_ok=True)
+    key_path = os.path.join(app.instance_path, 'secret_key')
+    try:
+        # O_EXCL: only one process can create the file; the others read it.
+        fd = os.open(key_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        new_key = secrets.token_hex(32)
+        with os.fdopen(fd, 'w') as f:
+            f.write(new_key)
+        return new_key
+    except FileExistsError:
+        # Another process created it — it may still be writing, so retry briefly.
+        for _ in range(20):
+            with open(key_path) as f:
+                existing = f.read().strip()
+            if existing:
+                return existing
+            time.sleep(0.05)
+        raise RuntimeError('KindPDF: instance/secret_key exists but is empty. Delete it and restart.')
+
+
+def _resolve_database_url():
+    """
+    Use PostgreSQL when DATABASE_URL points at a reachable server (Docker);
+    otherwise fall back to a local SQLite file so development works without
+    installing PostgreSQL. A 2-second connection test decides which one.
+    """
+    url = os.environ.get('DATABASE_URL', '').strip()
+    if url.startswith('postgres'):
+        # SQLAlchemy 2.x only accepts the "postgresql://" spelling.
+        if url.startswith('postgres://'):
+            url = 'postgresql://' + url[len('postgres://'):]
+        try:
+            import psycopg2
+            conn = psycopg2.connect(url, connect_timeout=2)
+            conn.close()
+            print('KindPDF: using PostgreSQL database.')
+            return url
+        except Exception as e:  # ImportError or connection failure
+            print(f'KindPDF: PostgreSQL not available ({e.__class__.__name__}) — using SQLite instead.')
+
+    os.makedirs(app.instance_path, exist_ok=True)
+    sqlite_path = os.path.join(app.instance_path, 'kindpdf.db')
+    print(f'KindPDF: using SQLite database at {sqlite_path}')
+    return 'sqlite:///' + sqlite_path
+
+
+app.config['SECRET_KEY'] = _load_secret_key()
+app.config['SQLALCHEMY_DATABASE_URI'] = _resolve_database_url()
+app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
+app.config['SESSION_COOKIE_HTTPONLY'] = True
+app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'
+app.config['REMEMBER_COOKIE_HTTPONLY'] = True
+app.config['REMEMBER_COOKIE_SAMESITE'] = 'Lax'
+
+db = SQLAlchemy(app)
+login_manager = LoginManager(app)
+
+
+def _utcnow():
+    return datetime.now(timezone.utc)
+
+
+def _iso(dt):
+    """ISO-8601 string with a UTC marker (SQLite drops tzinfo on the way back)."""
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.isoformat()
+
+
+# ============================================================
+# MODELS
+# ============================================================
+
+class User(UserMixin, db.Model):
+    """A KindPDF account. google_id / apple_id are reserved for future OAuth."""
+    __tablename__ = 'users'
+
+    id            = db.Column(db.Integer, primary_key=True)
+    email         = db.Column(db.String(255), unique=True, nullable=False, index=True)
+    password_hash = db.Column(db.String(255), nullable=True)   # null for OAuth-only accounts
+    google_id     = db.Column(db.String(255), unique=True, nullable=True)
+    apple_id      = db.Column(db.String(255), unique=True, nullable=True)
+    display_name  = db.Column(db.String(120), nullable=False)
+    created_at    = db.Column(db.DateTime(timezone=True), default=_utcnow, nullable=False)
+    is_active     = db.Column(db.Boolean, default=True, nullable=False)
+
+    files = db.relationship('UserFile', backref='owner', lazy=True,
+                            cascade='all, delete-orphan')
+
+    def to_public_dict(self):
+        return {'user_id': self.id, 'email': self.email, 'display_name': self.display_name}
+
+
+class UserFile(db.Model):
+    """A PDF saved in a user's My Files library (Phase 2.2)."""
+    __tablename__ = 'user_files'
+
+    id                = db.Column(db.Integer, primary_key=True)
+    user_id           = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False, index=True)
+    original_filename = db.Column(db.String(255), nullable=False)   # display name (renameable)
+    stored_filename   = db.Column(db.String(255), nullable=False)   # name on disk in uploads/
+    file_size         = db.Column(db.Integer, nullable=False, default=0)
+    created_at        = db.Column(db.DateTime(timezone=True), default=_utcnow, nullable=False)
+    updated_at        = db.Column(db.DateTime(timezone=True), default=_utcnow, nullable=False)
+
+    def to_dict(self):
+        return {
+            'id':                self.id,
+            'original_filename': self.original_filename,
+            'stored_filename':   self.stored_filename,
+            'file_size':         self.file_size,
+            'created_at':        _iso(self.created_at),
+            'updated_at':        _iso(self.updated_at),
+        }
+
+
+@login_manager.user_loader
+def load_user(user_id):
+    try:
+        return db.session.get(User, int(user_id))
+    except (TypeError, ValueError):
+        return None
+
+
+@login_manager.unauthorized_handler
+def unauthorized():
+    # API callers get JSON, never a redirect to a login page.
+    return jsonify({'error': 'Please sign in to use this feature.'}), 401
+
+
+with app.app_context():
+    db.create_all()
+
 
 ALLOWED_EXTENSIONS = {'pdf'}
 
@@ -223,6 +407,21 @@ def upload_pdf():
 
         save_path = os.path.join(UPLOAD_FOLDER, stored_filename)
         file.save(save_path)
+
+        # Phase 2.2: signed-in users get the file added to My Files.
+        # Non-fatal — if the database write fails the upload still succeeds.
+        if current_user.is_authenticated:
+            try:
+                db.session.add(UserFile(
+                    user_id=current_user.id,
+                    original_filename=safe_name[:255],
+                    stored_filename=stored_filename,
+                    file_size=os.path.getsize(save_path),
+                ))
+                db.session.commit()
+            except Exception as db_err:
+                db.session.rollback()
+                print(f'KindPDF: could not record upload in My Files: {db_err}')
 
         return jsonify({
             'success': True,
@@ -1357,6 +1556,209 @@ def unlock_pdf():
     except Exception as e:
         print(f'Error unlocking PDF: {e}')
         return jsonify({'error': f'Something went wrong while unlocking the file: {str(e)}'}), 500
+
+
+# ============================================================
+# PHASE 2.2 — FILE STORAGE ("My Files")
+# ============================================================
+
+# Matches the "{uuid4}_" prefix the upload route puts on stored filenames.
+_UUID_PREFIX_RE = re.compile(
+    r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}_', re.IGNORECASE
+)
+
+
+def _get_own_file(file_id):
+    """Return (UserFile, None) or (None, error_response) for the signed-in user."""
+    user_file = db.session.get(UserFile, file_id)
+    if user_file is None:
+        return None, (jsonify({'error': 'That file could not be found. It may have been deleted.'}), 404)
+    if user_file.user_id != current_user.id:
+        return None, (jsonify({'error': 'You do not have permission to change that file.'}), 403)
+    return user_file, None
+
+
+@app.route('/api/files', methods=['GET'])
+@login_required
+def list_files():
+    """List the signed-in user's files, newest first."""
+    files = (UserFile.query
+             .filter_by(user_id=current_user.id)
+             .order_by(UserFile.created_at.desc())
+             .all())
+    return jsonify([f.to_dict() for f in files])
+
+
+@app.route('/api/files/<int:file_id>', methods=['DELETE'])
+@login_required
+def delete_file(file_id):
+    """Delete a file from disk and from the user's library."""
+    user_file, err = _get_own_file(file_id)
+    if err:
+        return err
+    try:
+        path = os.path.join(UPLOAD_FOLDER, secure_filename(user_file.stored_filename))
+        if os.path.exists(path):
+            os.remove(path)
+        db.session.delete(user_file)
+        db.session.commit()
+        return jsonify({'success': True})
+    except Exception as e:
+        db.session.rollback()
+        print(f'KindPDF: error deleting file {file_id}: {e}')
+        return jsonify({'error': 'Could not delete the file. Please try again.'}), 500
+
+
+@app.route('/api/files/<int:file_id>/rename', methods=['PATCH'])
+@login_required
+def rename_file(file_id):
+    """Change the display name only — the file on disk keeps its stored name."""
+    user_file, err = _get_own_file(file_id)
+    if err:
+        return err
+    data = request.get_json(silent=True) or {}
+    new_name = (data.get('new_name') or '').strip()
+    if not new_name:
+        return jsonify({'error': 'Please enter a name for the file.'}), 400
+    if len(new_name) > 255:
+        return jsonify({'error': 'That name is too long — please use 255 characters or fewer.'}), 400
+    user_file.original_filename = new_name
+    user_file.updated_at = _utcnow()
+    db.session.commit()
+    return jsonify(user_file.to_dict())
+
+
+@app.route('/api/files/<int:file_id>/save', methods=['POST'])
+@login_required
+def save_file_version(file_id):
+    """
+    Overwrite a stored file with a new version (multipart form field "file").
+    Updates file_size and updated_at. NOTE: not yet called by the frontend.
+    """
+    user_file, err = _get_own_file(file_id)
+    if err:
+        return err
+    upload = request.files.get('file')
+    if upload is None or upload.filename == '':
+        return jsonify({'error': 'No file was sent. Please try saving again.'}), 400
+    try:
+        path = os.path.join(UPLOAD_FOLDER, secure_filename(user_file.stored_filename))
+        upload.save(path)
+        user_file.file_size = os.path.getsize(path)
+        user_file.updated_at = _utcnow()
+        db.session.commit()
+        return jsonify(user_file.to_dict())
+    except Exception as e:
+        db.session.rollback()
+        print(f'KindPDF: error saving new version of file {file_id}: {e}')
+        return jsonify({'error': 'Could not save the file. Please try again.'}), 500
+
+
+@app.route('/api/files/claim', methods=['POST'])
+def claim_file():
+    """
+    Add an already-uploaded file to the signed-in user's My Files (session 7).
+    Called silently by the frontend right after sign-in when a PDF is open.
+    Idempotent: returns the existing record if this user already has it.
+    """
+    if not current_user.is_authenticated:
+        return jsonify({'error': 'Please sign in to save files to My Files.'}), 401
+
+    data = request.get_json(silent=True) or {}
+    stored = secure_filename(data.get('filename') or '')
+    if not stored:
+        return jsonify({'error': 'No file was specified.'}), 400
+
+    path = os.path.join(UPLOAD_FOLDER, stored)
+    if not os.path.exists(path):
+        return jsonify({'error': 'That file could not be found. Please open it again.'}), 404
+
+    existing = UserFile.query.filter_by(user_id=current_user.id, stored_filename=stored).first()
+    if existing:
+        return jsonify(existing.to_dict()), 200
+
+    display_name = _UUID_PREFIX_RE.sub('', stored) or stored
+    user_file = UserFile(
+        user_id=current_user.id,
+        original_filename=display_name[:255],
+        stored_filename=stored,
+        file_size=os.path.getsize(path),
+    )
+    db.session.add(user_file)
+    db.session.commit()
+    return jsonify(user_file.to_dict()), 201
+
+
+# ============================================================
+# PHASE 2.1 — ACCOUNTS / AUTH
+# ============================================================
+
+_EMAIL_RE = re.compile(r'^[^@\s]+@[^@\s]+\.[^@\s]+$')
+
+
+@app.route('/api/auth/register', methods=['POST'])
+def register():
+    data = request.get_json(silent=True) or {}
+    email        = (data.get('email') or '').strip().lower()
+    password     = data.get('password') or ''
+    display_name = (data.get('display_name') or '').strip()
+
+    if not display_name:
+        return jsonify({'error': 'Please enter your name.'}), 400
+    if not _EMAIL_RE.match(email):
+        return jsonify({'error': 'Please enter a valid email address.'}), 400
+    if len(password) < 8:
+        return jsonify({'error': 'Your password needs to be at least 8 characters long.'}), 400
+    if User.query.filter_by(email=email).first():
+        return jsonify({'error': 'An account with that email already exists. Try signing in instead.'}), 409
+
+    user = User(email=email,
+                password_hash=generate_password_hash(password),
+                display_name=display_name[:120])
+    db.session.add(user)
+    db.session.commit()
+    login_user(user, remember=True)
+    return jsonify({'success': True, **user.to_public_dict()}), 201
+
+
+@app.route('/api/auth/login', methods=['POST'])
+def login():
+    data = request.get_json(silent=True) or {}
+    email    = (data.get('email') or '').strip().lower()
+    password = data.get('password') or ''
+
+    user = User.query.filter_by(email=email).first() if email else None
+    if user is None or not user.password_hash or not check_password_hash(user.password_hash, password):
+        return jsonify({'error': "That email and password don't match. Please try again."}), 401
+    if not user.is_active:
+        return jsonify({'error': 'This account has been turned off. Please contact support.'}), 403
+
+    login_user(user, remember=True)
+    return jsonify({'success': True, **user.to_public_dict()})
+
+
+@app.route('/api/auth/logout', methods=['POST'])
+def logout():
+    logout_user()
+    return jsonify({'success': True})
+
+
+@app.route('/api/auth/me', methods=['GET'])
+def me():
+    """Always 200 so the frontend can call it on every page load without errors."""
+    if current_user.is_authenticated:
+        return jsonify(current_user.to_public_dict())
+    return jsonify({'user_id': None})
+
+
+@app.route('/api/auth/google', methods=['POST'])
+def auth_google():
+    return jsonify({'error': 'Sign in with Google is coming soon. For now, please use your email address.'}), 501
+
+
+@app.route('/api/auth/apple', methods=['POST'])
+def auth_apple():
+    return jsonify({'error': 'Sign in with Apple is coming soon. For now, please use your email address.'}), 501
 
 
 if __name__ == '__main__':
