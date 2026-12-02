@@ -699,6 +699,7 @@ const [openStickyId, setOpenStickyId] = useState(null);
     setError(null);
     textContentCacheRef.current = {};
     pageViewportsRef.current = {};
+    renderedPagesRef.current = {};      // F-09: nothing drawn yet for the new file
 
     // Reset page management state whenever a new PDF loads
     const startPageState = { pageOrder: [], pageRotations: {} };
@@ -974,14 +975,84 @@ const [openStickyId, setOpenStickyId] = useState(null);
     }
   }, []);
 
-  useEffect(() => {
-    if (!pdfDoc || pageOrder.length === 0) return;
-    // Render pages in pageOrder order, passing the per-page rotation so PDF.js
-    // applies it to the viewport (correct dimensions + coordinate system).
-    pageOrder.forEach(origPageNum => {
-      renderPage(origPageNum, pdfDoc, scale, pageRotations[origPageNum] || 0);
+  // ── Draw only the pages near the screen (F-09) ──────────────────────────────
+  // Drawing every page of a 300-page PDF at once can use gigabytes of memory.
+  // Instead, pages within about two screens of what the user is looking at are
+  // drawn; every other page keeps its correct size as a white placeholder, and
+  // pages that scroll far away give their memory back.
+  //   nearPagesRef     — pages currently within range (kept by the observer below)
+  //   renderedPagesRef — { pageNum: "scale|rotation" } that each page was drawn at
+  const nearPagesRef     = useRef(new Set());
+  const renderedPagesRef = useRef({});
+  const [nearPagesVersion, setNearPagesVersion] = useState(0);
+
+  // Free a page's canvases (they are redrawn when the page comes back into range).
+  const releasePage = useCallback(pageNum => {
+    const task = renderTasksRef.current[pageNum];
+    if (task) { try { task.cancel(); } catch (e) {} renderTasksRef.current[pageNum] = null; }
+    ['pdf-canvas-', 'search-overlay-', 'annotation-canvas-', 'cursor-canvas-'].forEach(prefix => {
+      const c = document.getElementById(prefix + pageNum);
+      if (c) { c.width = 0; c.height = 0; }
     });
-  }, [pdfDoc, scale, renderPage, pageOrder, pageRotations]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, []);
+
+  const pageDimensionsReady = Object.keys(pageDimensions).length > 0;
+
+  // Keep nearPagesRef up to date as the user scrolls or zooms. Declared BEFORE the
+  // drawing effect and restarted once page sizes are known, so the list is rebuilt
+  // from correctly sized placeholders before anything is drawn.
+  useEffect(() => {
+    if (!pdfDoc || !scrollContainerRef.current) return;
+    nearPagesRef.current = new Set();
+    const observer = new IntersectionObserver(
+      entries => {
+        let changed = false;
+        entries.forEach(entry => {
+          const p = parseInt(entry.target.dataset.pageNum, 10);
+          if (entry.isIntersecting && !nearPagesRef.current.has(p)) { nearPagesRef.current.add(p); changed = true; }
+          else if (!entry.isIntersecting && nearPagesRef.current.has(p)) { nearPagesRef.current.delete(p); changed = true; }
+        });
+        if (changed) setNearPagesVersion(v => v + 1);
+      },
+      // "Near" = within two screen-heights above or below the visible area
+      { root: scrollContainerRef.current, rootMargin: '200% 0px 200% 0px' }
+    );
+    Object.values(pageRefs.current).forEach(el => { if (el) observer.observe(el); });
+    return () => observer.disconnect();
+  }, [pdfDoc, numPages, pageOrder, pageDimensionsReady]);
+
+  useEffect(() => {
+    // Wait for page sizes, so placeholders are the right size before anything is
+    // drawn (otherwise every page would look "near" and all would be drawn).
+    if (!pdfDoc || pageOrder.length === 0 || !pageDimensionsReady) return;
+    const near = nearPagesRef.current;
+    pageOrder.forEach(origPageNum => {
+      const rotation = pageRotations[origPageNum] || 0;
+      const key = `${scale}|${rotation}`;
+      if (near.has(origPageNum)) {
+        if (renderedPagesRef.current[origPageNum] !== key) {
+          renderedPagesRef.current[origPageNum] = key;
+          // Pass the per-page rotation so PDF.js applies it to the viewport.
+          renderPage(origPageNum, pdfDoc, scale, rotation);
+        }
+      } else if (renderedPagesRef.current[origPageNum]) {
+        delete renderedPagesRef.current[origPageNum];
+        releasePage(origPageNum);
+      }
+    });
+  }, [pdfDoc, scale, renderPage, releasePage, pageOrder, pageRotations, nearPagesVersion, pageDimensionsReady]);
+
+  // Size of a page's box on screen, so pages that aren't drawn keep their place.
+  const pageBoxStyle = pageNum => {
+    const d = pageDimensions[pageNum];
+    if (!d) return undefined;
+    const turn = ((d.rotate || 0) + (pageRotations[pageNum] || 0)) % 360;
+    const sideways = turn % 180 !== 0;
+    return {
+      width:  Math.floor((sideways ? d.height : d.width) * scale),
+      height: Math.floor((sideways ? d.width : d.height) * scale),
+    };
+  };
 
   // Redraw annotation canvases when annotations change (without re-rendering PDF)
   useEffect(() => {
@@ -1199,10 +1270,21 @@ const [openStickyId, setOpenStickyId] = useState(null);
 
   // Reads matches from the ref so the first jump (scheduled right after a new
   // search) sees the new results rather than the previous ones.
-  const scrollToMatch = useCallback(globalIndex => {
+  const scrollToMatch = useCallback(async globalIndex => {
     let offset = 0;
     for (const { pageNum, rects } of allMatchesRef.current) {
       if (globalIndex < offset + rects.length) {
+        // Pages far from the screen aren't drawn yet (F-09), so they may have no
+        // layout information, or an outdated one from before a zoom. Work it out.
+        if (pdfDoc) {
+          try {
+            const rotation = pageStateRef.current.pageRotations[pageNum] || 0;
+            const page = await pdfDoc.getPage(pageNum);
+            const vp = page.getViewport({ scale: scaleRef.current, rotation: ((page.rotate || 0) + rotation) % 360 });
+            const known = pageViewportsRef.current[pageNum];
+            if (!known || known.scale !== vp.scale || known.rotation !== vp.rotation) pageViewportsRef.current[pageNum] = vp;
+          } catch (e) { /* fall through — no scroll */ }
+        }
         const rect = matchToCanvasRect(pageNum, rects[globalIndex - offset]);
         const overlay = document.getElementById(`search-overlay-${pageNum}`);
         if (!rect || !overlay || !scrollContainerRef.current) break;
@@ -1214,7 +1296,7 @@ const [openStickyId, setOpenStickyId] = useState(null);
       }
       offset += rects.length;
     }
-  }, [matchToCanvasRect]);
+  }, [matchToCanvasRect, pdfDoc]);
 
   const runSearch = useCallback(async query => {
     if (!pdfDoc || !query.trim()) {
@@ -2614,7 +2696,8 @@ else if (activeTool === 'sticky') {
                 key={pageNum}
                 ref={el => { pageRefs.current[pageNum] = el; }}
                 data-page-num={pageNum}
-                className="relative shadow-md"
+                className="relative shadow-md bg-white"
+                style={pageBoxStyle(pageNum)}
                 onClick={() => {
                   // clicking page background deselects text box (except the click that just placed one)
                   if (skipNextPageClickRef.current) { skipNextPageClickRef.current = false; return; }
@@ -2622,14 +2705,18 @@ else if (activeTool === 'sticky') {
                 }}
               >
                 {/* Layer 1: PDF canvas */}
-                <canvas id={`pdf-canvas-${pageNum}`} className="block" />
+                {/* width/height 0: a blank canvas otherwise takes 300×150 pixels of memory
+                    until it is drawn — 1,200 of them on a 300-page PDF (F-09). React never
+                    resets these afterwards because the values don't change. */}
+                <canvas id={`pdf-canvas-${pageNum}`} className="block" width={0} height={0} />
 
                 {/* Layer 2: Search highlights (never captures events) */}
-                <canvas id={`search-overlay-${pageNum}`} className="absolute top-0 left-0 pointer-events-none" />
+                <canvas id={`search-overlay-${pageNum}`} className="absolute top-0 left-0 pointer-events-none" width={0} height={0} />
 
                 {/* Layer 3: Annotation canvas */}
                 <canvas
                   id={`annotation-canvas-${pageNum}`}
+                  width={0} height={0}
                   className="absolute top-0 left-0"
                   style={{ pointerEvents: activeTool ? 'auto' : 'none', cursor: getCursor() }}
                   onMouseDown={e => handleAnnotationMouseDown(e, pageNum)}
@@ -2641,6 +2728,7 @@ else if (activeTool === 'sticky') {
                 {/* Layer 4: Cursor overlay — shows eraser circle when fine eraser is active */}
                 <canvas
                   id={`cursor-canvas-${pageNum}`}
+                  width={0} height={0}
                   className="absolute top-0 left-0 pointer-events-none"
                   style={{ zIndex: 25 }}
                 />

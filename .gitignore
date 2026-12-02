@@ -45,3 +45,5 @@ copy_for_review.bat
 .git_broken/
 backend/venv_broken/
 commit_message.txt
+move_to_dev.bat
+move_log.txt

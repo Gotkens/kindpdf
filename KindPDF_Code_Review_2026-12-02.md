@@ -55,7 +55,17 @@ Fixed and tested (33 automated backend checks + 24 automated browser checks, all
 
 **B-04 (Dec 2): old files piling up. FIXED.** `cleanup_old_files()` deletes files in `uploads/` that are not in anyone's My Files and haven't been used for 24 hours (change with the `KINDPDF_CLEANUP_HOURS` environment variable). `_mark_used()` refreshes a file's time stamp whenever it's opened, saved or printed, so open documents are never removed. It runs in the background at most once an hour, started by normal requests, with no scheduler needed (works the same in Docker and in an .exe). Replaced versions from "Save to My Files" and old merge copies are covered. 8 automated checks.
 
-**Next up:** item 7 of the pre-.exe list, F-18 (offline cache never gets a new version number), then the .exe session (§2 checklist), then F-10 touch support.
+**F-18 + D-02 (Dec 2): offline support (`public/sw.js`). FIXED.**
+- When online it was already network-first, so "stale screens after an update" was less of a risk than first thought. The real problems were these:
+  - Offline, a page that wasn't cached produced a browser error. Page loads now fall back to the cached app shell (`/index.html`).
+  - The cache grew forever, keeping every old `main.<hash>.js`. When a new build file is cached, older versions of the same file are now deleted.
+  - API calls, uploads and saves went through the worker. They now bypass it entirely, as does any non-GET or other-site request.
+- Cache name bumped to `kindpdf-v2`, so the old cache is deleted when the new worker activates.
+- **D-02:** `nginx.conf` now serves `/sw.js` with `Cache-Control: no-cache` through an exact-match location. Hashed JS/CSS keep their 1-year cache.
+- Tested with the real nginx config and Chrome: the worker controls the page, there's one versioned cache, an old build file is removed, opening a PDF works, and offline the app opens, including an address never visited. 6 checks.
+- Side note: the PDF.js worker (`.mjs`) is also cached for 1 year. If its file name has no hash, a future pdfjs-dist upgrade could leave browsers on the old worker. Check this when upgrading.
+
+**The "should do before the .exe" list is complete (B-09, F-09, B-04, F-18).** Next up: the .exe session (§2 checklist), after moving the project out of OneDrive and freeing disk space. Then F-10 touch support.
 
 ---
 
@@ -487,4 +497,4 @@ Why wait:
 | 7 | F-21, B-16, D-05 | Refactor plus tests, so future work is safer |
 | 8 | §2 checklist | Rebuild the `.exe` properly |
 | 9–11 | §6b Edit Text | New feature, built once the code is split up and the output pipeline exists |
-| Before launch | B-04 ✅, B-05, B-06, B-14, D-01, D-02, D-03, D-04, F-16, F-17 | Security and polish |
+| Before launch | B-04 ✅, B-05, B-06, B-14, D-01, D-02 ✅, D-03, D-04, F-16, F-17, F-18 ✅ | Security and polish |
