@@ -1093,6 +1093,10 @@ const [openStickyId, setOpenStickyId] = useState(null);
   const handlePanMouseDown = useCallback((e) => {
     if (activeTool) return;     // annotation tool active — don't intercept
     if (e.button !== 0) return; // left button only; allow right-click context menus
+    // Let clicks on form boxes, buttons and text boxes behave normally. Without
+    // this, preventDefault() below stops a text field from receiving the
+    // cursor, so typing into a fillable form does nothing.
+    if (e.target.closest('input, textarea, select, button, label, a, [contenteditable="true"]')) return;
     e.preventDefault();         // prevent accidental text selection while dragging
 
     const startX = e.clientX;

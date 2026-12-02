@@ -1,5 +1,5 @@
 @echo off
-REM KindPDF — save all changes to GitHub (git add / commit / push).
+REM KindPDF - save all changes to GitHub (git add / commit / push).
 REM Results are written to git_log.txt in this folder.
 cd /d "%~dp0"
 echo ==== %date% %time% ==== > git_log.txt
