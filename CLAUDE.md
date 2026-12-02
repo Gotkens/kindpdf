@@ -2,7 +2,7 @@
 
 > This file is read by Claude at the start of every session.
 > Keep it updated. It is the project's memory.
-> Last updated: December 2, 2026 (session 8 — file-loss recovery + full code review)
+> Last updated: December 2, 2026 (session 9 — review sessions 1–4 fixed)
 
 ---
 
@@ -159,7 +159,17 @@ Phase 0 ✅ · Phase 1.1–1.7 ✅ · Phase 2.1 (accounts) ✅ · Phase 2.2 (My 
 - ✅ PWA — manifest, service worker (network-first, API bypass), install banner
 - ✅ User accounts (Phase 2.1) — register / login / logout / me, werkzeug password hashing, SQLite fallback, AuthModal, toolbar auth controls, session hydration, green success banner. Google/Apple = "coming soon" stubs (501)
 - ✅ My Files (Phase 2.2) — UserFile model; uploads by signed-in users auto-added; list / open / rename / delete; claim-on-login for a file already open (session 7)
-- ⚠️ Backend for 2.1 / 2.2 / claim was REBUILT on Dec 2 from these notes and unit-tested with Flask's test client; needs a manual click-through test on Windows.
+- ⚠️ Backend for 2.1 / 2.2 / claim was REBUILT on Dec 2 from these notes; click-tested by the user on Windows (works).
+- ✅ Unsaved-changes protection — "Save your changes first?" dialog (Save / Don't save / Cancel) before closing or switching files; browser warns on refresh/close (F-01)
+- ✅ Every output includes the user's edits — Save, Print, Lock, Unlock, Extract and Merge share one backend pipeline (build_output_doc) (F-03/04/05, B-03)
+- ✅ Password-protected PDFs: Save / Print / forms / annotations work after entering the password; saved copies keep the password (B-01)
+- ✅ Sign In / My Files / Sign Out on the home screen (F-22, shared AccountControls component)
+- ✅ Save to My Files button (signed-in users) (F-13)
+- ✅ Italic for Add Text; text box style survives save + reopen (F-23, B-08)
+- ✅ Cross Out line through the middle of lower-case letters (F-24)
+- ✅ One erase drag = one Undo; arrow keys follow on-screen page order; search highlights survive zoom/rotation; Fit fits the widest page (F-06/07/08/15)
+- ✅ Plain-English messages everywhere: shared apiFetch() helper, MessageDialog instead of alert(), backend never returns raw errors (F-11, F-12, B-02)
+- ✅ Non-English file names kept for display (B-07)
 
 ---
 
@@ -167,10 +177,9 @@ Phase 0 ✅ · Phase 1.1–1.7 ✅ · Phase 2.1 (accounts) ✅ · Phase 2.2 (My 
 
 See `KindPDF_Code_Review_2026-12-02.md` for the full prioritized list (F-01 … D-05). Highlights:
 
-- ☐ **P1 data loss:** closing / switching files, merging and refreshing discard unsaved work with no confirmation (F-01); switching files via My Files can carry annotations over (F-02)
-- ☐ **P1:** Print, Lock PDF, Merge and Extract use the ORIGINAL file — the user's signatures/annotations/page edits are not included (F-03, F-04, F-05, B-03)
-- ☐ **P1:** Password-protected PDFs open, but Save/annotations/forms fail on the backend (B-01)
-- ☐ Performance on large PDFs (all pages rendered, 4 canvases each) (F-09); touch devices can't use most tools (F-10)
+- ☐ Performance on large PDFs (all pages rendered, 4 canvases each) (F-09); touch devices can't use most tools (F-10) — NEXT (review sessions 5–6)
+- ☐ Old versions saved by "Save to My Files" stay on disk until cleanup is built (B-04)
+- ☐ Signatures become part of the page after "Insert Another PDF" (can't be moved afterwards)
 - ☐ Google and Apple OAuth — stubs only; need a live HTTPS domain
 - ☐ Signature round-trip — signatures are flat images and don't reload as editable overlays
 - ☐ Annotations on rotated pages can shift (B-09)
@@ -185,6 +194,7 @@ See `KindPDF_Code_Review_2026-12-02.md` for the full prioritized list (F-01 … 
 Password-protected admin interface: user list (registration date, last login), deactivate/delete (with confirmation), reset password (temporary password emailed), basic stats (total users, signups this week/month). No third-party admin library. Add `is_admin` and `last_login` to User. Admin routes need login_required + is_admin check; admin account created via one-time CLI command (never public registration); all admin actions logged with timestamp + acting admin id.
 
 ### PDF Text Block Editing (planned — Phase 2 or 3)
+**Timing decided Dec 2:** build AFTER review sessions 1–7 (data-loss fixes, shared output pipeline, F-09/F-10, F-21 refactor) — see review §6b for reasons and v1 scope.
 Edit real PDF text (text-based PDFs only). Smart block grouping (font, size, color, column, line spacing). Base14 fonts only (Helvetica / Times / Courier families). Erase-and-rewrite: white rect over the original block, write new text with TextWriter. UI: "Edit Text" tool in AnnotationToolbar with caveat "Works best on simple documents. Complex layouts may not edit perfectly." Scanned blocks: not-allowed cursor + tooltip about OCR. Endpoints: GET /api/text-blocks/<filename>, POST /api/edit-text-block. Component: EditTextOverlay.js. (Font fidelity is limited because PDFs embed only font subsets — a format constraint.)
 
 ### Desktop .exe (rebuild)
@@ -194,7 +204,15 @@ Follow the checklist in review §2: Flask serves the React build (single origin)
 
 ## Last Session Summary
 
-**Date:** December 2, 2026 (session 8) — File-loss recovery + full code review (Opus)
+**Date:** December 2, 2026 (session 9) — Review sessions 1–4 fixed (Opus)
+
+- Fixed F-01, F-02, F-14 · build_output_doc pipeline, F-03, F-04, F-05, B-03, B-01 · F-11, F-12, B-02, B-07, B-12, B-13 · F-22, F-23, F-06, F-07, F-08, F-15, F-13 · plus F-24 (Cross Out line lower), F-25 (text box controls stay visible after placing), B-08, F-19, F-20, part of B-04.
+- New files: frontend/src/api.js (apiFetch, pdfPasswordHeaders), components/AccountControls.js, MessageDialog.js, UnsavedChangesDialog.js.
+- Backend: shared helpers (UserFacingError, open_pdf, build_output_doc, pdf_download, friendly_errors); global error handler; MAX_CONTENT_LENGTH 50 MB; debug only with KINDPDF_DEBUG=1; POST /api/files/<id>/save stores a new file each time; claim accepts displayName; upload accepts ?library=0.
+- Tested: 33 backend checks (Flask test client) + 24 browser checks (Playwright against a production build) — all pass.
+- Details and behaviour notes: top of KindPDF_Code_Review_2026-12-02.md.
+
+**Previous session:** December 2, 2026 (session 8) — File-loss recovery + full code review (Opus)
 
 **What happened:**
 - Found almost every file in the local KindPDF folder deleted (backend, root files, frontend config, frontend/build, all of .git, venv contents, SQLite DB). Folders were left empty; only frontend/src, frontend/public, frontend/node_modules survived. Cause unknown (pattern points to an automated script/sync/agent command, not a manual delete). The .exe work done after April 17 was never committed and is lost.
@@ -211,8 +229,8 @@ Follow the checklist in review §2: Flask serves the React build (single origin)
 
 ## Next Session Goal
 
-1. Finish review §1.4 (git + venv), click-test everything, push to GitHub.
-2. Then Session 1 of the review plan: **F-02, F-01, F-14** (stop data loss).
+1. Click-test the session 9 fixes (checklist given in chat), then commit + push.
+2. Then review sessions 5–6: **F-09** (performance on big PDFs) and **F-10** (touch support).
 
 ---
 
@@ -220,6 +238,7 @@ Follow the checklist in review §2: Flask serves the React build (single origin)
 
 | Date | What Was Accomplished |
 |---|---|
+| Dec 2, 2026 (s9) | Review sessions 1–4: unsaved-changes dialog, shared output pipeline (Print/Lock/Merge/Extract include edits), protected-PDF support, plain-English errors, home-screen Sign In, Italic, Save to My Files, eraser undo, search after zoom, lower Cross Out line |
 | Dec 2, 2026 (s8) | File-loss recovery: restored from GitHub + local frontend; rebuilt Phase 2.1/2.2/claim backend; new requirements.txt; Docker CSS verified correct (cache theory); full code review written (KindPDF_Code_Review_2026-12-02.md) |
 | (after Apr 17, date unknown) | Desktop .exe packaging attempted (not committed; lost). Failed with ERR_CONNECTION_REFUSED |
 | April 17, 2026 (s7) | Bug fix — claim open file on login: POST /api/files/claim (deduplicates, strips UUID prefix, 401/404 guards); App.js handleAuthSuccess fires claim fire-and-forget if pdfFilename is set |

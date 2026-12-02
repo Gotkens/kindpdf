@@ -172,8 +172,12 @@ export default function AnnotationToolbar({
   onTextFontSizeChange,
   isBold,
   onBoldChange,
+  isItalic,             // F-23
+  onItalicChange,
   isUnderline,
   onUnderlineChange,
+  onSaveToMyFiles,      // F-13 — only passed when the user is signed in
+  isSavingToMyFiles,
   hasSelectedTextBox,   // true when a text box is currently selected on the page
 }) {
   const toolBtn = (tool, icon, label, tooltip) => (
@@ -355,6 +359,18 @@ export default function AnnotationToolbar({
           >
             B
           </button>
+          {/* Italic toggle (F-23) */}
+          <button
+            onClick={() => onItalicChange && onItalicChange(!isItalic)}
+            title="Make the text slanted (italic)"
+            aria-label="Italic"
+            aria-pressed={!!isItalic}
+            className={`w-7 h-7 flex items-center justify-center rounded text-sm font-medium italic font-serif transition-colors ${
+              isItalic ? 'bg-blue-100 text-blue-700 ring-1 ring-blue-400' : 'text-gray-600 hover:bg-gray-100'
+            }`}
+          >
+            I
+          </button>
           {/* Underline toggle */}
           <button
             onClick={() => onUnderlineChange(!isUnderline)}
@@ -521,6 +537,22 @@ export default function AnnotationToolbar({
         </svg>
         <span>{isSaving ? 'Saving...' : 'Save As...'}</span>
       </button>
+
+      {/* ── Save to My Files (F-13) — signed-in users only ── */}
+      {onSaveToMyFiles && (
+        <button
+          onClick={onSaveToMyFiles} disabled={isSavingToMyFiles}
+          title="Save your changes to this file in My Files"
+          aria-label="Save to My Files"
+          className="flex items-center gap-1.5 px-3 py-1.5 border border-blue-600 text-blue-700 bg-white rounded-lg text-sm font-medium hover:bg-blue-50 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+        >
+          <svg className="w-4 h-4 flex-shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+            <path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V7z"/>
+            <path d="M12 11v6m-3-3l3 3 3-3"/>
+          </svg>
+          <span>{isSavingToMyFiles ? 'Saving...' : 'Save to My Files'}</span>
+        </button>
+      )}
 
     </div>
   );

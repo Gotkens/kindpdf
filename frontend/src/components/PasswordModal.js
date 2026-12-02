@@ -15,9 +15,7 @@
 //   #9  Works on mobile (full-screen on small viewports)
 
 import React, { useState, useEffect, useCallback } from 'react';
-
-// Empty string = relative URL — nginx proxies /api/* to the backend container.
-const API_BASE = '';
+import { apiFetch } from '../api';
 
 // ── Icon helpers (inline SVG, no external dependency) ─────────────────────────
 
@@ -117,7 +115,17 @@ function PasswordInput({ id, value, onChange, placeholder, label, tooltip, autoF
 
 // ── Main modal ────────────────────────────────────────────────────────────────
 
-function PasswordModal({ filename, onClose }) {
+// Props:
+//   filename     — stored name of the working PDF
+//   displayName  — the user's file name, used to name the download
+//   buildPayload — returns the user's unsaved edits (annotations, page changes,
+//                  form values, open password) so the locked / unlocked copy
+//                  INCLUDES them (review F-04)
+//   onClose
+function PasswordModal({ filename, displayName, buildPayload, onClose }) {
+  const baseName = (displayName || 'document.pdf').replace(/\.pdf$/i, '');
+  const editPayload = () => ({ ...(buildPayload ? buildPayload() : {}), filename });
+
   // 'protect' or 'unlock'
   const [activeTab, setActiveTab] = useState('protect');
 
@@ -187,37 +195,20 @@ function PasswordModal({ filename, onClose }) {
     }
 
     setProtectLoading(true);
-    try {
-      const response = await fetch(`${API_BASE}/api/protect-pdf`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ filename, password: protectPassword }),
-      });
-
-      if (!response.ok) {
-        // Try to read a JSON error message from the server
-        let msg = 'Something went wrong. Please try again.';
-        try {
-          const json = await response.json();
-          if (json.error) msg = json.error;
-        } catch (_) { /* ignore parse error, keep default message */ }
-        setProtectError(msg);
-        return;
-      }
-
-      // Success — response body is the protected PDF file
-      const blob = await response.blob();
-      triggerDownload(blob, 'protected.pdf');
-      setProtectSuccess(true);
-      setProtectPassword('');
-      setProtectConfirm('');
-
-    } catch (err) {
-      console.error('protect-pdf error:', err);
-      setProtectError('Could not reach the server. Please make sure the app is running and try again.');
-    } finally {
-      setProtectLoading(false);
+    const { ok, data, error } = await apiFetch('/api/protect-pdf', {
+      json: { ...editPayload(), password: protectPassword },
+      expect: 'blob',
+    });
+    setProtectLoading(false);
+    if (!ok) {
+      setProtectError(error);
+      return;
     }
+    // Success — response body is the locked PDF, including the user's edits
+    triggerDownload(data, `${baseName}_locked.pdf`);
+    setProtectSuccess(true);
+    setProtectPassword('');
+    setProtectConfirm('');
   };
 
   // ── Unlock PDF ────────────────────────────────────────────────────────────
@@ -231,34 +222,18 @@ function PasswordModal({ filename, onClose }) {
     }
 
     setUnlockLoading(true);
-    try {
-      const response = await fetch(`${API_BASE}/api/unlock-pdf`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ filename, password: unlockPassword }),
-      });
-
-      if (!response.ok) {
-        let msg = 'Something went wrong. Please try again.';
-        try {
-          const json = await response.json();
-          if (json.error) msg = json.error;
-        } catch (_) { /* ignore */ }
-        setUnlockError(msg);
-        return;
-      }
-
-      const blob = await response.blob();
-      triggerDownload(blob, 'unlocked.pdf');
-      setUnlockSuccess(true);
-      setUnlockPassword('');
-
-    } catch (err) {
-      console.error('unlock-pdf error:', err);
-      setUnlockError('Could not reach the server. Please make sure the app is running and try again.');
-    } finally {
-      setUnlockLoading(false);
+    const { ok, data, error } = await apiFetch('/api/unlock-pdf', {
+      json: { ...editPayload(), password: unlockPassword },
+      expect: 'blob',
+    });
+    setUnlockLoading(false);
+    if (!ok) {
+      setUnlockError(error);
+      return;
     }
+    triggerDownload(data, `${baseName}_unlocked.pdf`);
+    setUnlockSuccess(true);
+    setUnlockPassword('');
   };
 
   // ── Render ────────────────────────────────────────────────────────────────

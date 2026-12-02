@@ -14,6 +14,8 @@
 //   - Empty state guides the user — never a blank screen
 
 import React, { useState, useEffect, useRef } from 'react';
+import MessageDialog from './MessageDialog';
+import { apiFetch } from '../api';
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -61,6 +63,7 @@ function MyFilesModal({ isOpen, onClose, onOpenFile }) {
   // Which file (by id) is showing the delete confirmation
   const [confirmDeleteId, setConfirmDeleteId] = useState(null);
   const [deleteInProgress, setDeleteInProgress] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
 
   // Ref so we can auto-focus the rename input
   const renameInputRef = useRef(null);
@@ -103,19 +106,10 @@ function MyFilesModal({ isOpen, onClose, onOpenFile }) {
   const loadFiles = async () => {
     setIsLoading(true);
     setLoadError('');
-    try {
-      const res = await fetch('/api/files', { credentials: 'same-origin' });
-      const data = await res.json();
-      if (!res.ok) {
-        setLoadError(data.error || 'We could not load your files. Please try again.');
-      } else {
-        setFiles(data);
-      }
-    } catch {
-      setLoadError('We could not load your files. Please check your connection and try again.');
-    } finally {
-      setIsLoading(false);
-    }
+    const { ok, data, error } = await apiFetch('/api/files');
+    if (ok) setFiles(data || []);
+    else setLoadError(error);
+    setIsLoading(false);
   };
 
   // ── Actions ───────────────────────────────────────────────────────────────
@@ -150,50 +144,27 @@ function MyFilesModal({ isOpen, onClose, onOpenFile }) {
     }
     setRenameSaving(true);
     setRenameError('');
-    try {
-      const res = await fetch(`/api/files/${fileId}/rename`, {
-        method: 'PATCH',
-        credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ new_name: trimmed }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setRenameError(data.error || 'Could not rename the file. Please try again.');
-      } else {
-        setFiles((prev) =>
-          prev.map((f) => (f.id === fileId ? data : f))
-        );
-        setRenamingId(null);
-        setRenameValue('');
-      }
-    } catch {
-      setRenameError('Could not save the new name. Please try again.');
-    } finally {
-      setRenameSaving(false);
+    const { ok, data, error } = await apiFetch(`/api/files/${fileId}/rename`, {
+      method: 'PATCH',
+      json: { new_name: trimmed },
+    });
+    if (ok) {
+      setFiles((prev) => prev.map((f) => (f.id === fileId ? data : f)));
+      setRenamingId(null);
+      setRenameValue('');
+    } else {
+      setRenameError(error);
     }
+    setRenameSaving(false);
   };
 
   const handleDeleteConfirm = async (fileId) => {
     setDeleteInProgress(true);
-    try {
-      const res = await fetch(`/api/files/${fileId}`, {
-        method: 'DELETE',
-        credentials: 'same-origin',
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        // Show error in place of the confirmation buttons
-        alert(data.error || 'Could not delete the file. Please try again.');
-      } else {
-        setFiles((prev) => prev.filter((f) => f.id !== fileId));
-      }
-    } catch {
-      alert('Could not delete the file. Please check your connection and try again.');
-    } finally {
-      setDeleteInProgress(false);
-      setConfirmDeleteId(null);
-    }
+    const { ok, error } = await apiFetch(`/api/files/${fileId}`, { method: 'DELETE' });
+    if (ok) setFiles((prev) => prev.filter((f) => f.id !== fileId));
+    else setDeleteError(error);   // shown in a plain-English message box (F-12)
+    setDeleteInProgress(false);
+    setConfirmDeleteId(null);
   };
 
   // ── Don't render anything when closed ────────────────────────────────────
@@ -472,6 +443,15 @@ function MyFilesModal({ isOpen, onClose, onOpenFile }) {
         </div>
 
       </div>
+
+      {/* Delete failed — plain-English message instead of the browser's alert() */}
+      <MessageDialog
+        isOpen={!!deleteError}
+        title="Could not delete the file"
+        message={deleteError}
+        tone="error"
+        onClose={() => setDeleteError('')}
+      />
     </div>
   );
 }

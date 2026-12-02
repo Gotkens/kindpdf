@@ -8,6 +8,13 @@
 //
 // Annotations stored as data objects, coordinates normalized to scale=1.
 // Undo uses past/present snapshot pattern.
+//
+// Dec 2026 review fixes: unsaved-changes tracking (F-01), full reset per file
+// (F-02), Print / Lock / Merge / Extract include the user's edits (F-03/04/05,
+// B-03), protected-file password reuse (B-01), plain-English messages (F-12),
+// one undo step per erase drag (F-06), arrow keys follow page order (F-07),
+// search survives zoom/rotation (F-08), fit widest page (F-15), Italic (F-23),
+// Save to My Files (F-13), lower Cross Out line (F-24).
 
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import * as pdfjsLib from 'pdfjs-dist';
@@ -22,6 +29,8 @@ import MergeModal from './MergeModal';
 import PasswordModal from './PasswordModal';
 import FormOverlay    from './FormOverlay';
 import ButtonOverlay  from './ButtonOverlay';
+import MessageDialog  from './MessageDialog';
+import { apiFetch, pdfPasswordHeaders } from '../api';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
   'pdfjs-dist/build/pdf.worker.mjs',
@@ -31,6 +40,19 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
 // ============================================================
 // UTILITY FUNCTIONS (pure, defined outside component)
 // ============================================================
+
+// Zoom limits — shared by the buttons, Ctrl+scroll and the typed zoom box (F-15)
+const MIN_ZOOM = 0.1;
+const MAX_ZOOM = 4.0;
+
+// Where the Cross Out line sits, as a fraction of the text box height measured
+// from the top (the box runs from the top of tall letters down to the baseline).
+// 0.72 puts the line through the middle of lower-case letters (it used to be
+// 0.55, which ran along their tops). The backend uses the same position.
+const STRIKE_Y = 0.72;
+
+// Fresh unique id for a new annotation (F-14)
+const newAnnotationId = () => `ann-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 
 // ── Form calculation helpers (Phase 1.4 patch) ──────────────────────────────
 //
@@ -146,8 +168,8 @@ function drawSingleAnnotation(ctx, ann, currentScale) {
       ctx.lineCap = 'round';
       (ann.rects || []).forEach(r => {
         ctx.beginPath();
-        ctx.moveTo(r.x * currentScale, (r.y + r.h * 0.55) * currentScale);
-        ctx.lineTo((r.x + r.w) * currentScale, (r.y + r.h * 0.55) * currentScale);
+        ctx.moveTo(r.x * currentScale, (r.y + r.h * STRIKE_Y) * currentScale);
+        ctx.lineTo((r.x + r.w) * currentScale, (r.y + r.h * STRIKE_Y) * currentScale);
         ctx.stroke();
       });
       break;
@@ -350,6 +372,10 @@ export default function PDFViewer({
   onSignOutClick,
   // Phase 2.2 file storage props — passed through to Toolbar
   onMyFilesClick,
+  // Dec 2026 (F-01): tells App whether there are unsaved changes, and gives App
+  // a way to run Save before the user leaves this file.
+  onDirtyChange,
+  saveRef,
 }) {
 
   // ── Internal copies of props so that merge can reload the PDF without
@@ -454,6 +480,25 @@ export default function PDFViewer({
   // Resets to false whenever the user changes the input or clears.
   const [searchExecuted, setSearchExecuted] = useState(false);
 
+  // ── Plain-English message box (replaces alert(), F-12) ──
+  const [messageBox, setMessageBox] = useState(null);   // { title, message, tone } or null
+
+  // ── Password the user typed to open a protected PDF (B-01) ──
+  // Kept in memory only, and sent to the backend so Save / Print / forms work.
+  const pdfPasswordRef = useRef('');
+
+  // ── Unsaved-changes tracking (F-01) ──
+  // cleanMarker holds the exact state objects that match the last save (or the
+  // freshly opened file). Anything different means there are unsaved changes.
+  // Undoing back to the saved state counts as "no changes" again.
+  const [cleanMarker, setCleanMarker] = useState({ ann: null, page: null, form: null });
+  // Set after a merge: the new working copy differs from anything saved on disk.
+  const [unsavedMerge, setUnsavedMerge] = useState(false);
+  // True once the user types in / ticks a form field (automatic totals don't count).
+  const [formTouched, setFormTouched] = useState(false);
+  // My Files record for this document, once known (F-13)
+  const myFilesIdRef = useRef(null);
+
   // ── Phase 1.4 patch: Form calculation engine ──────────────────────────────
   // Whenever formValues changes (user types in a source field), re-run all
   // AFSimple_Calculate scripts and update formValues for every calculated field.
@@ -515,10 +560,12 @@ export default function PDFViewer({
   const [textFontSize, setTextFontSize] = useState(14);
   const [isBold, setIsBold] = useState(false);
   const [isUnderline, setIsUnderline] = useState(false);
+  const [isItalic, setIsItalic] = useState(false);           // F-23
   const textFontFamilyRef = useRef('Arial');
   const textFontSizeRef = useRef(14);
   const isBoldRef = useRef(false);
   const isUnderlineRef = useRef(false);
+  const isItalicRef = useRef(false);
 
   // Selected text box — { pageNum, id } — drives toolbar values
   const [selectedTextBox, setSelectedTextBox] = useState(null);
@@ -564,6 +611,8 @@ const [openStickyId, setOpenStickyId] = useState(null);
   const selectionStartRef = useRef(null);      // { canvasX, canvasY } when mouse button pressed
   const textContentCacheRef = useRef({});       // PDF.js text content per page
   const pageViewportsRef = useRef({});          // PDF.js viewport per page (updated on each render)
+  const redrawSearchPageRef = useRef(null);     // redraws one page's search highlights (F-08)
+  const skipNextPageClickRef = useRef(false);   // see text box placement (F-25)
 
   // Keep mirrors in sync
   useEffect(() => { annotationsRef.current = annotationHistory.present; }, [annotationHistory]);
@@ -577,8 +626,46 @@ const [openStickyId, setOpenStickyId] = useState(null);
   useEffect(() => { textFontSizeRef.current = textFontSize; }, [textFontSize]);
   useEffect(() => { isBoldRef.current = isBold; }, [isBold]);
   useEffect(() => { isUnderlineRef.current = isUnderline; }, [isUnderline]);
+  useEffect(() => { isItalicRef.current = isItalic; }, [isItalic]);
 
   const annotations = annotationHistory.present;
+
+  // ── Everything the backend needs to rebuild the PDF with the user's edits ──
+  // Used by Save, Save to My Files, Print, Lock / Unlock, Extract and Merge,
+  // so every output contains the same work (review F-03 / F-04 / F-05 / B-03).
+  const buildSavePayload = useCallback(() => ({
+    filename:      activePdfFilename,
+    displayName:   pdfName || 'document.pdf',
+    annotations,
+    pageOrder:     pageOrder.length > 0 ? pageOrder : undefined,
+    pageRotations: Object.keys(pageRotations).length > 0 ? pageRotations : undefined,
+    formValues:    Object.keys(formValues).length > 0 ? formValues : undefined,
+    sourcePassword: pdfPasswordRef.current || undefined,   // protected files (B-01)
+  }), [activePdfFilename, pdfName, annotations, pageOrder, pageRotations, formValues]);
+
+  // ── Unsaved changes? (F-01) ──
+  const isDirty = !!pdfDoc && (
+    unsavedMerge ||
+    annotationHistory.present !== cleanMarker.ann ||
+    pageHistory.present !== cleanMarker.page ||
+    formTouched
+  );
+  const markSaved = useCallback(() => {
+    setCleanMarker({ ann: annotationHistory.present, page: pageHistory.present, form: formValues });
+    setUnsavedMerge(false);
+    setFormTouched(false);
+  }, [annotationHistory.present, pageHistory.present, formValues]);
+
+  // Tell App whenever this changes, so it can ask before closing the file.
+  useEffect(() => { if (onDirtyChange) onDirtyChange(isDirty); }, [isDirty, onDirtyChange]);
+
+  // Warn before refreshing or closing the browser tab with unsaved work.
+  useEffect(() => {
+    if (!isDirty) return undefined;
+    const onBeforeUnload = e => { e.preventDefault(); e.returnValue = ''; };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [isDirty]);
 
 
   // ============================================================
@@ -593,9 +680,18 @@ const [openStickyId, setOpenStickyId] = useState(null);
     pageViewportsRef.current = {};
 
     // Reset page management state whenever a new PDF loads
-    setPageHistory({ past: [], present: EMPTY_PAGE_STATE, future: [] });
+    const startPageState = { pageOrder: [], pageRotations: {} };
+    setPageHistory({ past: [], present: startPageState, future: [] });
     setSelectedPages(new Set());
     setPageManagementMode(false);
+
+    // Reset annotations + undo history too (F-02). Needed after a merge, when the
+    // same viewer loads a new working file; saved annotations are reloaded below.
+    const startAnnotations = {};
+    const startForm = {};
+    setAnnotationHistory({ past: [], present: startAnnotations, future: [] });
+    setCleanMarker({ ann: startAnnotations, page: startPageState, form: startForm });
+    setPdfDoc(null);
 
     let cancelled = false;
 
@@ -606,14 +702,20 @@ const [openStickyId, setOpenStickyId] = useState(null);
 
     // Reset form-filling and button state from any previously open file
     setFormFields(null);
-    setFormValues({});
+    setFormValues(startForm);
+    setFormTouched(false);
     setPdfButtons(null);
     setButtonModal(null);
     setHasCalculations(false);
     setXfaBanner(false);
     setPageDimensions({});
 
-    const loadingTask = pdfjsLib.getDocument(activePdfUrl);
+    // If the user already typed this file's password (e.g. reloading after a
+    // merge), pass it straight in so they aren't asked again.
+    const loadingTask = pdfjsLib.getDocument({
+      url: activePdfUrl,
+      password: pdfPasswordRef.current || undefined,
+    });
 
     // ── Handle password-protected PDFs ──────────────────────────────────────
     // PDF.js calls this whenever a password is needed (first attempt) or was
@@ -644,11 +746,13 @@ const [openStickyId, setOpenStickyId] = useState(null);
 
         // ── Initialize pageOrder to [1, 2, 3, … N] in original document order ──
         const initialOrder = Array.from({ length: doc.numPages }, (_, i) => i + 1);
+        const initialPageState = { pageOrder: initialOrder, pageRotations: {} };
         setPageHistory({
           past:    [],
-          present: { pageOrder: initialOrder, pageRotations: {} },
+          present: initialPageState,
           future:  [],
         });
+        setCleanMarker(m => ({ ...m, page: initialPageState }));
 
         // ── Annotation round-trip: load existing native PDF annotations ──
         // After the PDF is ready, ask the backend to read any native annotation
@@ -659,7 +763,8 @@ const [openStickyId, setOpenStickyId] = useState(null);
         if (activePdfFilename) {
           try {
             const res = await fetch(
-              `/api/annotations/${encodeURIComponent(activePdfFilename)}`
+              `/api/annotations/${encodeURIComponent(activePdfFilename)}`,
+              { headers: pdfPasswordHeaders(pdfPasswordRef.current) }
             );
             if (cancelled) return;
             if (res.ok) {
@@ -675,6 +780,7 @@ const [openStickyId, setOpenStickyId] = useState(null);
                   grouped[p].push(ann);
                 });
                 setAnnotationHistory({ past: [], present: grouped, future: [] });
+                setCleanMarker(m => ({ ...m, ann: grouped }));
               }
             }
           } catch (err) {
@@ -702,7 +808,8 @@ const [openStickyId, setOpenStickyId] = useState(null);
         if (activePdfFilename && !cancelled) {
           try {
             const formRes = await fetch(
-              `/api/form-fields/${encodeURIComponent(activePdfFilename)}`
+              `/api/form-fields/${encodeURIComponent(activePdfFilename)}`,
+              { headers: pdfPasswordHeaders(pdfPasswordRef.current) }
             );
             if (!cancelled && formRes.ok) {
               const formData = await formRes.json();
@@ -730,6 +837,7 @@ const [openStickyId, setOpenStickyId] = useState(null);
                     const initial = {};
                     fieldsArr.forEach(f => { initial[f.name] = f.value ?? ''; });
                     setFormValues(initial);
+                    setCleanMarker(m => ({ ...m, form: initial }));
                     // Detect calculated fields — any field with a script_calc string
                     setHasCalculations(fieldsArr.some(f => !!f.script_calc));
                   }
@@ -817,9 +925,11 @@ const [openStickyId, setOpenStickyId] = useState(null);
       await renderTask.promise;
       renderTasksRef.current[pageNum] = null;
 
-      // Resize search overlay to match
+      // Resize search overlay to match, then redraw this page's search matches
+      // (resizing clears the canvas — this keeps highlights after zoom / rotate, F-08)
       const overlay = document.getElementById(`search-overlay-${pageNum}`);
       if (overlay) { overlay.width = viewport.width; overlay.height = viewport.height; }
+      if (redrawSearchPageRef.current) redrawSearchPageRef.current(pageNum);
 
       // Resize annotation canvas and redraw annotations
       const annCanvas = document.getElementById(`annotation-canvas-${pageNum}`);
@@ -917,14 +1027,18 @@ const [openStickyId, setOpenStickyId] = useState(null);
   useEffect(() => {
     const handleKey = e => {
       if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
-      if (e.key === 'ArrowDown' || e.key === 'ArrowRight') scrollToPage(Math.min(currentPage + 1, numPages));
-      else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') scrollToPage(Math.max(currentPage - 1, 1));
+      // Move through pages in the order they appear on screen — after pages are
+      // moved or removed this is not the same as the original page numbers (F-07).
+      const order = pageOrder.length > 0 ? pageOrder : Array.from({ length: numPages }, (_, i) => i + 1);
+      const idx = Math.max(0, order.indexOf(currentPage));
+      if (e.key === 'ArrowDown' || e.key === 'ArrowRight') scrollToPage(order[Math.min(idx + 1, order.length - 1)]);
+      else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') scrollToPage(order[Math.max(idx - 1, 0)]);
       else if ((e.ctrlKey || e.metaKey) && e.key === 'z') handleUndo();
       else if ((e.ctrlKey || e.metaKey) && e.key === 'y') handleRedo();
     };
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
-  }, [currentPage, numPages, scrollToPage]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [currentPage, numPages, pageOrder, scrollToPage]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     const handleCtrlF = e => {
@@ -942,15 +1056,30 @@ const [openStickyId, setOpenStickyId] = useState(null);
   // ZOOM
   // ============================================================
 
+  // Fit the WIDEST page (as currently rotated) to the window width (F-15).
+  // Uses a ref for page order/rotations so the "fit on open" effect below only
+  // runs when a new document loads, not on every page change.
+  const pageStateRef = useRef({ pageOrder: [], pageRotations: {} });
+  useEffect(() => { pageStateRef.current = { pageOrder, pageRotations }; }, [pageOrder, pageRotations]);
+
   const fitToScreen = useCallback(async () => {
     if (!pdfDoc || !scrollContainerRef.current) return;
-    const page = await pdfDoc.getPage(1);
-    const viewport = page.getViewport({ scale: 1.0 });
-    setScale((scrollContainerRef.current.clientWidth - 48) / viewport.width);
+    const { pageOrder: order, pageRotations: rots } = pageStateRef.current;
+    const pages = (order.length > 0 ? order : Array.from({ length: pdfDoc.numPages }, (_, i) => i + 1))
+      .slice(0, 200);   // plenty for a good answer; keeps very long files fast
+    let widest = 0;
+    for (const pageNum of pages) {
+      const page = await pdfDoc.getPage(pageNum);
+      const rotation = ((page.rotate || 0) + (rots[pageNum] || 0)) % 360;
+      widest = Math.max(widest, page.getViewport({ scale: 1.0, rotation }).width);
+    }
+    if (!widest || !scrollContainerRef.current) return;
+    const fit = (scrollContainerRef.current.clientWidth - 48) / widest;
+    setScale(Math.min(Math.max(fit, MIN_ZOOM), MAX_ZOOM));
   }, [pdfDoc]);
 
-  const zoomIn = () => setScale(s => Math.min(s + 0.2, 4.0));
-  const zoomOut = () => setScale(s => Math.max(s - 0.2, 0.3));
+  const zoomIn = () => setScale(s => Math.min(s + 0.2, MAX_ZOOM));
+  const zoomOut = () => setScale(s => Math.max(s - 0.2, MIN_ZOOM));
 
   useEffect(() => { if (pdfDoc) fitToScreen(); }, [pdfDoc, fitToScreen]);
 
@@ -995,16 +1124,29 @@ const [openStickyId, setOpenStickyId] = useState(null);
   // SEARCH
   // ============================================================
 
+  // Search matches are stored in PDF page coordinates ({ px0, py0, px1, py1 }),
+  // not screen pixels, so they stay correct after zooming or rotating a page.
+  // Each page converts them with its current PDF.js viewport when drawing (F-08).
+  const matchToCanvasRect = useCallback((pageNum, m) => {
+    const viewport = pageViewportsRef.current[pageNum];
+    if (!viewport) return null;
+    const [ax, ay] = viewport.convertToViewportPoint(m.px0, m.py0);
+    const [bx, by] = viewport.convertToViewportPoint(m.px1, m.py1);
+    return { x: Math.min(ax, bx), y: Math.min(ay, by), width: Math.abs(bx - ax), height: Math.abs(by - ay) };
+  }, []);
+
   const drawHighlights = useCallback((pageNum, rects, activeIndex, globalMatchOffset) => {
     const overlay = document.getElementById(`search-overlay-${pageNum}`);
     if (!overlay) return;
     const ctx = overlay.getContext('2d');
     ctx.clearRect(0, 0, overlay.width, overlay.height);
-    rects.forEach((rect, i) => {
+    rects.forEach((m, i) => {
+      const rect = matchToCanvasRect(pageNum, m);
+      if (!rect) return;
       ctx.fillStyle = (globalMatchOffset + i) === activeIndex ? 'rgba(255,165,0,0.6)' : 'rgba(255,255,0,0.4)';
       ctx.fillRect(rect.x, rect.y, rect.width, rect.height);
     });
-  }, []);
+  }, [matchToCanvasRect]);
 
   const clearAllHighlights = useCallback(() => {
     for (let i = 1; i <= numPages; i++) {
@@ -1013,13 +1155,30 @@ const [openStickyId, setOpenStickyId] = useState(null);
     }
   }, [numPages]);
 
+  // Lets renderPage redraw one page's matches after it re-renders (zoom / rotate).
+  const allMatchesRef = useRef([]);
+  const searchMatchIndexRef = useRef(0);
+  useEffect(() => { allMatchesRef.current = allMatches; }, [allMatches]);
+  useEffect(() => { searchMatchIndexRef.current = searchMatchIndex; }, [searchMatchIndex]);
+  useEffect(() => {
+    redrawSearchPageRef.current = (pageNum) => {
+      let offset = 0;
+      for (const { pageNum: p, rects } of allMatchesRef.current) {
+        if (p === pageNum) { drawHighlights(p, rects, searchMatchIndexRef.current, offset); return; }
+        offset += rects.length;
+      }
+    };
+  }, [drawHighlights]);
+
+  // Reads matches from the ref so the first jump (scheduled right after a new
+  // search) sees the new results rather than the previous ones.
   const scrollToMatch = useCallback(globalIndex => {
     let offset = 0;
-    for (const { pageNum, rects } of allMatches) {
+    for (const { pageNum, rects } of allMatchesRef.current) {
       if (globalIndex < offset + rects.length) {
-        const rect = rects[globalIndex - offset];
+        const rect = matchToCanvasRect(pageNum, rects[globalIndex - offset]);
         const overlay = document.getElementById(`search-overlay-${pageNum}`);
-        if (!overlay || !scrollContainerRef.current) break;
+        if (!rect || !overlay || !scrollContainerRef.current) break;
         const containerRect = scrollContainerRef.current.getBoundingClientRect();
         const overlayRect = overlay.getBoundingClientRect();
         const matchTop = overlayRect.top - containerRect.top + scrollContainerRef.current.scrollTop + rect.y;
@@ -1028,7 +1187,7 @@ const [openStickyId, setOpenStickyId] = useState(null);
       }
       offset += rects.length;
     }
-  }, [allMatches]);
+  }, [matchToCanvasRect]);
 
   const runSearch = useCallback(async query => {
     if (!pdfDoc || !query.trim()) {
@@ -1036,9 +1195,10 @@ const [openStickyId, setOpenStickyId] = useState(null);
     }
     const lowerQuery = query.toLowerCase();
     const found = [];
-    for (let pageNum = 1; pageNum <= pdfDoc.numPages; pageNum++) {
+    // Search pages in the order they appear on screen, skipping removed pages.
+    const order = pageOrder.length > 0 ? pageOrder : Array.from({ length: pdfDoc.numPages }, (_, i) => i + 1);
+    for (const pageNum of order) {
       const page = await pdfDoc.getPage(pageNum);
-      const viewport = page.getViewport({ scale });
       const textContent = await page.getTextContent();
       const pageRects = [];
       textContent.items.forEach(item => {
@@ -1046,20 +1206,22 @@ const [openStickyId, setOpenStickyId] = useState(null);
         const text = item.str.toLowerCase();
         let idx = text.indexOf(lowerQuery);
         while (idx !== -1) {
-          const charWidth = item.width > 0 ? (item.width / item.str.length) * scale : 8 * scale;
-          const itemHeight = (item.height || 12) * scale;
-          const [x, y] = viewport.convertToViewportPoint(item.transform[4] + (idx / item.str.length) * item.width, item.transform[5]);
-          pageRects.push({ x, y: y - itemHeight, width: charWidth * query.length, height: itemHeight });
+          // PDF coordinates: transform[4] = left edge, transform[5] = baseline
+          const charW = item.width > 0 ? item.width / item.str.length : 8;
+          const px0 = item.transform[4] + idx * charW;
+          const py0 = item.transform[5];
+          pageRects.push({ px0, py0, px1: px0 + charW * query.length, py1: py0 + (item.height || 12) });
           idx = text.indexOf(lowerQuery, idx + 1);
         }
       });
       if (pageRects.length > 0) found.push({ pageNum, rects: pageRects });
     }
+    allMatchesRef.current = found;   // so the first scrollToMatch below sees the new results
     setAllMatches(found); setSearchMatchIndex(0);
     let globalOffset = 0;
     found.forEach(({ pageNum, rects }) => { drawHighlights(pageNum, rects, 0, globalOffset); globalOffset += rects.length; });
     if (found.length > 0) setTimeout(() => scrollToMatch(0), 50);
-  }, [pdfDoc, scale, drawHighlights, clearAllHighlights, scrollToMatch]);
+  }, [pdfDoc, pageOrder, drawHighlights, clearAllHighlights, scrollToMatch]);
 
   useEffect(() => {
     if (allMatches.length === 0) return;
@@ -1107,7 +1269,7 @@ const [openStickyId, setOpenStickyId] = useState(null);
 
   const addAnnotation = useCallback((pageNum, annotation) => {
     // Allow caller to supply a pre-generated id (needed for direct text-box placement)
-    const annId = annotation.id || `ann-${Date.now()}-${Math.random()}`;
+    const annId = annotation.id || newAnnotationId();
     setAnnotationHistory(prev => ({
       past: [...prev.past, prev.present],
       present: {
@@ -1303,41 +1465,34 @@ const [openStickyId, setOpenStickyId] = useState(null);
   }, []);
 
   // Extract selected pages: call backend, download the resulting PDF.
+  // Sends the user's edits too, so the extracted pages include signatures,
+  // notes and rotations, in the order shown on screen (B-03).
   const handleExtractPages = useCallback(async () => {
     if (selectedPages.size === 0 || !activePdfFilename) return;
 
-    try {
-      const res = await fetch('/api/extract-pages', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          filename: activePdfFilename,
-          pageNums: Array.from(selectedPages),
-        }),
-      });
-
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        alert(`Could not extract pages: ${err.error || 'Unknown error.'}`);
-        return;
-      }
-
-      const blob = await res.blob();
-      const url  = URL.createObjectURL(blob);
-      const a    = document.createElement('a');
-      a.href     = url;
-      a.download = 'extracted_pages.pdf';
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
-
-      // Clear selection after successful extract
-      setSelectedPages(new Set());
-    } catch (err) {
-      alert(`Could not extract pages: ${err.message}`);
+    const pageNums = pageOrder.filter(p => selectedPages.has(p));   // display order, not click order
+    const { ok, data, error } = await apiFetch('/api/extract-pages', {
+      json: { ...buildSavePayload(), pageNums },
+      expect: 'blob',
+    });
+    if (!ok) {
+      setMessageBox({ title: 'Could not save those pages', message: error, tone: 'error' });
+      return;
     }
-  }, [selectedPages, activePdfFilename]);
+
+    const baseName = (pdfName || 'document.pdf').replace(/\.pdf$/i, '');
+    const url = URL.createObjectURL(data);
+    const a   = document.createElement('a');
+    a.href     = url;
+    a.download = `${baseName}_pages.pdf`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+
+    // Clear selection after successful extract
+    setSelectedPages(new Set());
+  }, [selectedPages, activePdfFilename, pageOrder, pdfName, buildSavePayload]);
 
   const handleMergeComplete = useCallback((newFilename, newNumPages) => {
     const newUrl = `/api/pdf/${encodeURIComponent(newFilename)}`;
@@ -1345,8 +1500,10 @@ const [openStickyId, setOpenStickyId] = useState(null);
     // pageOrder, pageRotations, annotations, and all viewer state cleanly.
     setActivePdfUrl(newUrl);
     setActivePdfFilename(newFilename);
-    // Reset annotation history since we have a new document
-    setAnnotationHistory({ past: [], present: {}, future: [] });
+    // The user's edits were applied into the merged file by the backend (F-05) and
+    // come back as editable annotations when it loads. The merged result only
+    // exists on the server, so it still counts as unsaved until the user saves.
+    setUnsavedMerge(true);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
 
@@ -1510,8 +1667,8 @@ const [openStickyId, setOpenStickyId] = useState(null);
       } else if (tool === 'strikethrough') {
         ctx.strokeStyle = color; ctx.lineWidth = 1.5;
         ctx.beginPath();
-        ctx.moveTo(r.x * currentScale, (r.y + r.h * 0.55) * currentScale);
-        ctx.lineTo((r.x + r.w) * currentScale, (r.y + r.h * 0.55) * currentScale);
+        ctx.moveTo(r.x * currentScale, (r.y + r.h * STRIKE_Y) * currentScale);
+        ctx.lineTo((r.x + r.w) * currentScale, (r.y + r.h * STRIKE_Y) * currentScale);
         ctx.stroke();
       }
     });
@@ -1522,6 +1679,23 @@ const [openStickyId, setOpenStickyId] = useState(null);
   // ============================================================
   // ANNOTATION — MOUSE EVENT HANDLERS
   // ============================================================
+
+  // ── One erase drag = ONE undo step (F-06) ──
+  // While the mouse button is held, erasing changes the current state WITHOUT
+  // adding undo entries. When the drag ends, a single entry is added that
+  // returns to how things were before the drag started.
+  const eraseGestureStartRef = useRef(null);   // annotations at the start of the drag
+  const beginEraseGesture = useCallback(() => {
+    eraseGestureStartRef.current = annotationsRef.current;
+  }, []);
+  const endEraseGesture = useCallback(() => {
+    const start = eraseGestureStartRef.current;
+    eraseGestureStartRef.current = null;
+    if (!start) return;
+    setAnnotationHistory(prev => (prev.present === start
+      ? prev                                                     // nothing was erased
+      : { past: [...prev.past, start], present: prev.present, future: [] }));
+  }, []);
 
   const handleAnnotationMouseDown = useCallback((e, pageNum) => {
     if (!activeTool) return;
@@ -1584,16 +1758,22 @@ else if (activeTool === 'sticky') {
         fontFamily: textFontFamilyRef.current,
         color: activeColorRef.current,
         isBold: isBoldRef.current,
+        isItalic: isItalicRef.current,
         isUnderline: isUnderlineRef.current,
       });
       setNewTextBoxId(annId);
       setSelectedTextBox({ pageNum, id: annId });
+      // The click that follows this mousedown bubbles up to the page, which
+      // normally deselects text boxes — skip that once so the new box stays
+      // selected and the font / Bold / Italic / Underline controls stay visible (F-25).
+      skipNextPageClickRef.current = true;
       setActiveTool(null); // turn off tool so overlays receive pointer events immediately
     }
 
     else if (activeTool === 'eraser') {
       isDrawingRef.current = true;
       activePageRef.current = pageNum;
+      beginEraseGesture();   // F-06: the whole drag becomes one undo step
       if (applyEraserRef.current) applyEraserRef.current(normX, normY, pageNum);
     }
 
@@ -1616,7 +1796,7 @@ else if (activeTool === 'sticky') {
       setActiveTool(null);
     }
 
-}, [activeTool, findTextInRange, drawSelectionPreviewOnCanvas]);
+}, [activeTool, findTextInRange, drawSelectionPreviewOnCanvas, beginEraseGesture]);
 
   // Draw the eraser size circle on the cursor-canvas overlay.
   // Separate canvas layer so it doesn't interfere with annotation redraws.
@@ -1698,6 +1878,10 @@ else if (activeTool === 'sticky') {
       currentStrokeRef.current = [];
     }
 
+    else if (activeTool === 'eraser') {
+      endEraseGesture();
+    }
+
     else if (['highlight', 'underline', 'strikethrough'].includes(activeTool)) {
       const start = selectionStartRef.current;
       const endX = e.nativeEvent.offsetX;
@@ -1714,7 +1898,7 @@ else if (activeTool === 'sticky') {
       }
       selectionStartRef.current = null;
     }
-  }, [activeTool, addAnnotation, redrawAnnotationCanvas, findTextInRange]);
+  }, [activeTool, addAnnotation, redrawAnnotationCanvas, findTextInRange, endEraseGesture]);
 
   const handleAnnotationMouseLeave = useCallback((e, pageNum) => {
     // Clear eraser cursor circle when mouse leaves the canvas
@@ -1723,6 +1907,11 @@ else if (activeTool === 'sticky') {
       if (cursorCanvas) {
         const ctx = cursorCanvas.getContext('2d');
         ctx.clearRect(0, 0, cursorCanvas.width, cursorCanvas.height);
+      }
+      // Leaving the page ends the erase drag (one undo step for what was erased)
+      if (isDrawingRef.current) {
+        isDrawingRef.current = false;
+        endEraseGesture();
       }
     }
     // If a selection drag goes off the canvas edge, commit what was selected
@@ -1742,7 +1931,7 @@ else if (activeTool === 'sticky') {
       }
       selectionStartRef.current = null;
     }
-  }, [activeTool, addAnnotation, redrawAnnotationCanvas, findTextInRange]);
+  }, [activeTool, addAnnotation, redrawAnnotationCanvas, findTextInRange, endEraseGesture]);
 
 
   // ============================================================
@@ -1752,6 +1941,8 @@ else if (activeTool === 'sticky') {
   const applyEraser = useCallback((normX, normY, pageNum) => {
     // Use refs so this stable callback always reads the latest values without re-creating
     const normRadius = eraserSizeRef.current / scaleRef.current;
+    // Inside a drag: change the state without adding undo entries (see above)
+    const inGesture = eraseGestureStartRef.current !== null;
 
     setAnnotationHistory(prev => {
       const pageAnns = prev.present[pageNum] || [];
@@ -1760,7 +1951,7 @@ else if (activeTool === 'sticky') {
         // Whole mode: remove entire annotations the cursor touches
         const newAnns = pageAnns.filter(ann => !annotationHitTest(ann, normX, normY, normRadius));
         if (newAnns.length === pageAnns.length) return prev;
-        return { past: [...prev.past, prev.present], present: { ...prev.present, [pageNum]: newAnns }, future: [] };
+        return { past: inGesture ? prev.past : [...prev.past, prev.present], present: { ...prev.present, [pageNum]: newAnns }, future: [] };
 
       } else {
         // Fine eraser: pixel-level erasure inside the cursor circle.
@@ -1799,11 +1990,12 @@ else if (activeTool === 'sticky') {
               if (keepPoint[i]) {
                 current.push(points[i]);
               } else {
-                if (current.length >= 2) newAnns.push({ ...ann, points: current, id: `${ann.id}-s${i}` });
+                // Each piece gets its own brand-new id so ids can never repeat (F-14)
+                if (current.length >= 2) newAnns.push({ ...ann, points: current, id: newAnnotationId() });
                 current = [];
               }
             }
-            if (current.length >= 2) newAnns.push({ ...ann, points: current });
+            if (current.length >= 2) newAnns.push({ ...ann, points: current, id: newAnnotationId() });
 
           } else if (['highlight', 'underline', 'strikethrough'].includes(ann.type)) {
             // Remove individual rects whose closest point to the cursor is within the erase radius
@@ -1826,7 +2018,7 @@ else if (activeTool === 'sticky') {
         });
 
         if (!changed) return prev;
-        return { past: [...prev.past, prev.present], present: { ...prev.present, [pageNum]: newAnns }, future: [] };
+        return { past: inGesture ? prev.past : [...prev.past, prev.present], present: { ...prev.present, [pageNum]: newAnns }, future: [] };
       }
     });
   }, []); // No deps: reads eraserMode/eraserSize through refs
@@ -1844,8 +2036,10 @@ else if (activeTool === 'sticky') {
     if (ann.fontSize)   { setTextFontSize(ann.fontSize);   textFontSizeRef.current  = ann.fontSize; }
     if (ann.color)      setActiveColor(ann.color);
     const bold = !!ann.isBold;
+    const italic = !!ann.isItalic;
     const underline = !!ann.isUnderline;
     setIsBold(bold); isBoldRef.current = bold;
+    setIsItalic(italic); isItalicRef.current = italic;
     setIsUnderline(underline); isUnderlineRef.current = underline;
   }, [selectedTextBox?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -1906,6 +2100,16 @@ else if (activeTool === 'sticky') {
     });
   }, [updateAnnotation]);
 
+  // Italic toggle for text boxes (F-23) — same pattern as Bold
+  const handleItalicChange = useCallback(italic => {
+    setIsItalic(italic);
+    isItalicRef.current = italic;
+    setSelectedTextBox(prev => {
+      if (prev) updateAnnotation(prev.pageNum, prev.id, { isItalic: italic });
+      return prev;
+    });
+  }, [updateAnnotation]);
+
   const handleUnderlineChange = useCallback(underline => {
     setIsUnderline(underline);
     isUnderlineRef.current = underline;
@@ -1934,32 +2138,52 @@ else if (activeTool === 'sticky') {
   //   enough for Chrome to route it to the PDF renderer.  Fetching first and
   //   converting to a blob: URL guarantees the iframe receives typed binary
   //   PDF data — Chrome always opens blob: PDFs with its native PDF viewer.
+  //
+  // Dec 2026 (F-03): we print the EDITED document — the backend rebuilds the PDF
+  // with the user's signatures, notes, form values and page changes (forPrint
+  // returns an unlocked copy so the print dialog can open it).
+  // The iframe is kept off-screen instead of display:none, because some
+  // browsers refuse to print a hidden iframe.
+  const [isPreparingPrint, setIsPreparingPrint] = useState(false);
   const handlePrint = useCallback(async () => {
-    try {
-      const response = await fetch(activePdfUrl);
-      if (!response.ok) throw new Error('Could not fetch PDF for printing.');
-      const blob = await response.blob();
-      const blobUrl = URL.createObjectURL(blob);
-
-      const iframe = document.createElement('iframe');
-      iframe.style.display = 'none';
-      iframe.src = blobUrl;
-      document.body.appendChild(iframe);
-
-      iframe.onload = () => {
-        setTimeout(() => {
-          iframe.contentWindow.print();
-          setTimeout(() => {
-            document.body.removeChild(iframe);
-            URL.revokeObjectURL(blobUrl);   // free memory
-          }, 1000);
-        }, 500);
-      };
-    } catch (err) {
-      // Fallback: open the PDF in a new tab where the user can print manually.
-      window.open(activePdfUrl, '_blank', 'noopener,noreferrer');
+    if (!activePdfFilename || isPreparingPrint) return;
+    setIsPreparingPrint(true);
+    const { ok, data, error } = await apiFetch('/api/save-annotations', {
+      json: { ...buildSavePayload(), forPrint: true },
+      expect: 'blob',
+    });
+    setIsPreparingPrint(false);
+    if (!ok) {
+      setMessageBox({ title: 'Could not get your PDF ready to print', message: error, tone: 'error' });
+      return;
     }
-  }, [activePdfUrl]);
+
+    const blobUrl = URL.createObjectURL(data);
+    const iframe = document.createElement('iframe');
+    Object.assign(iframe.style, {
+      position: 'fixed', right: '0', bottom: '0', width: '0', height: '0', border: '0',
+    });
+    iframe.setAttribute('aria-hidden', 'true');
+    iframe.src = blobUrl;
+    document.body.appendChild(iframe);
+
+    iframe.onload = () => {
+      setTimeout(() => {
+        try {
+          iframe.contentWindow.focus();
+          iframe.contentWindow.print();
+        } catch (_) {
+          // Fallback: open the PDF in a new tab where the user can print it.
+          window.open(blobUrl, '_blank', 'noopener,noreferrer');
+        }
+        // Clean up later — the print dialog may still be open for a while.
+        setTimeout(() => {
+          if (iframe.parentNode) document.body.removeChild(iframe);
+          URL.revokeObjectURL(blobUrl);
+        }, 60000);
+      }, 500);
+    };
+  }, [activePdfFilename, isPreparingPrint, buildSavePayload]);
 
   // handlePrint is listed as a dependency so the embedded Print button always
   // calls the current version of handlePrint (i.e. with the latest activePdfUrl).
@@ -2007,7 +2231,7 @@ else if (activeTool === 'sticky') {
       // Multiply/divide by 1.1 (~10% per tick) for smooth, natural feel on
       // both discrete scroll wheels and trackpads.
       const factor = e.deltaY < 0 ? 1.1 : 1 / 1.1;
-      setScale(s => Math.min(Math.max(s * factor, 0.1), 4.0));
+      setScale(s => Math.min(Math.max(s * factor, MIN_ZOOM), MAX_ZOOM));
     };
     el.addEventListener('wheel', handleCtrlScroll, { passive: false });
     return () => el.removeEventListener('wheel', handleCtrlScroll);
@@ -2024,37 +2248,27 @@ else if (activeTool === 'sticky') {
   // ANNOTATION — SAVE PDF (with native Save As dialog)
   // ============================================================
 
+  // Returns true when the file was saved, false if it wasn't (error or the user
+  // cancelled the Save As window). App uses this for "Save my changes" (F-01).
   const handleSavePdf = useCallback(async () => {
     if (!activePdfFilename) {
-      alert('Cannot save: the original filename is not available. Please re-open the file and try again.');
-      return;
+      setMessageBox({ title: 'Could not save your PDF', message: 'Please open the file again and try again.', tone: 'error' });
+      return false;
     }
 
     setIsSaving(true);
     try {
-      // Include pageOrder and pageRotations so the backend can apply page operations
-      // (reorder, delete, rotate) before embedding annotations.
-      const response = await fetch('/api/save-annotations', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          filename:      activePdfFilename,
-          annotations,
-          pageOrder:     pageOrder.length > 0 ? pageOrder : undefined,
-          pageRotations: Object.keys(pageRotations).length > 0 ? pageRotations : undefined,
-          // Form field values — included whenever the PDF has fillable fields.
-          // Backend writes them as live (non-flattened) AcroForm fields so they
-          // remain editable when the saved PDF is re-opened.
-          formValues:    Object.keys(formValues).length > 0 ? formValues : undefined,
-        }),
+      // Page order / rotations / annotations / form values all go to the backend,
+      // which builds the finished PDF (a protected file keeps its password).
+      const { ok, data: blob, error } = await apiFetch('/api/save-annotations', {
+        json: buildSavePayload(),
+        expect: 'blob',
       });
-
-      if (!response.ok) {
-        const err = await response.json().catch(() => ({}));
-        throw new Error(err.error || 'Failed to save annotations.');
+      if (!ok) {
+        setMessageBox({ title: 'Could not save your PDF', message: error, tone: 'error' });
+        return false;
       }
 
-      const blob = await response.blob();
       const suggestedName = `annotated_${pdfName || 'document.pdf'}`;
 
       // Try the native "Save As" dialog (works in Chrome; falls back to download in other browsers)
@@ -2067,9 +2281,10 @@ else if (activeTool === 'sticky') {
           const writable = await fileHandle.createWritable();
           await writable.write(blob);
           await writable.close();
-          return;
+          markSaved();
+          return true;
         } catch (err) {
-          if (err.name === 'AbortError') return; // User cancelled the dialog
+          if (err.name === 'AbortError') return false; // User cancelled the dialog
           // If any other error, fall through to the download fallback below
           console.warn('showSaveFilePicker failed, falling back to download:', err);
         }
@@ -2084,14 +2299,64 @@ else if (activeTool === 'sticky') {
       a.click();
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
+      markSaved();
+      return true;
 
-    } catch (err) {
-      console.error('Save error:', err);
-      alert(`Could not save the PDF: ${err.message}`);
     } finally {
       setIsSaving(false);
     }
-  }, [activePdfFilename, pdfName, annotations, pageOrder, pageRotations, formValues]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [activePdfFilename, pdfName, buildSavePayload, markSaved]);
+
+  // Let App call Save from the "Save your changes first?" dialog (F-01)
+  useEffect(() => { if (saveRef) saveRef.current = handleSavePdf; }, [saveRef, handleSavePdf]);
+
+  // ── Save to My Files (F-13) ──
+  // For signed-in users: stores the edited PDF as the new version of this file in
+  // My Files. Adds the file to My Files first if it isn't there yet.
+  const [isSavingToMyFiles, setIsSavingToMyFiles] = useState(false);
+  const handleSaveToMyFiles = useCallback(async () => {
+    if (!currentUser || !activePdfFilename) return;
+    setIsSavingToMyFiles(true);
+    try {
+      // 1. Which My Files entry is this? (claim is safe to call more than once)
+      let fileId = myFilesIdRef.current;
+      if (!fileId) {
+        const claim = await apiFetch('/api/files/claim', {
+          json: { filename: pdfFilename || activePdfFilename, displayName: pdfName },
+        });
+        if (!claim.ok) {
+          setMessageBox({ title: 'Could not save to My Files', message: claim.error, tone: 'error' });
+          return;
+        }
+        fileId = claim.data.id;
+        myFilesIdRef.current = fileId;
+      }
+
+      // 2. Build the edited PDF
+      const built = await apiFetch('/api/save-annotations', { json: buildSavePayload(), expect: 'blob' });
+      if (!built.ok) {
+        setMessageBox({ title: 'Could not save to My Files', message: built.error, tone: 'error' });
+        return;
+      }
+
+      // 3. Store it as the new version
+      const form = new FormData();
+      form.append('file', built.data, pdfName || 'document.pdf');
+      const saved = await apiFetch(`/api/files/${fileId}/save`, { method: 'POST', body: form });
+      if (!saved.ok) {
+        setMessageBox({ title: 'Could not save to My Files', message: saved.error, tone: 'error' });
+        return;
+      }
+      markSaved();
+      setMessageBox({
+        title: 'Saved to My Files',
+        message: `Your changes to "${pdfName || 'this file'}" are saved in My Files.`,
+        tone: 'success',
+      });
+    } finally {
+      setIsSavingToMyFiles(false);
+    }
+  }, [currentUser, activePdfFilename, pdfFilename, pdfName, buildSavePayload, markSaved]);
 
 
   // ============================================================
@@ -2157,7 +2422,7 @@ else if (activeTool === 'sticky') {
         }}
         scale={scale}
         onZoomIn={zoomIn} onZoomOut={zoomOut} onFitToScreen={fitToScreen}
-        onZoomTo={v => setScale(Math.min(Math.max(v, 0.1), 4.0))}
+        onZoomTo={v => setScale(Math.min(Math.max(v, MIN_ZOOM), MAX_ZOOM))}
         onToggleSidebar={() => setSidebarOpen(o => !o)} onClose={onClose} pdfName={pdfName}
         onProtectUnlock={() => setPasswordModalOpen(true)}
         onPrint={handlePrint}
@@ -2184,7 +2449,10 @@ else if (activeTool === 'sticky') {
         textFontFamily={textFontFamily} onTextFontFamilyChange={handleTextFontFamilyChange}
         textFontSize={textFontSize} onTextFontSizeChange={handleTextFontSizeChange}
         isBold={isBold} onBoldChange={handleBoldChange}
+        isItalic={isItalic} onItalicChange={handleItalicChange}
         isUnderline={isUnderline} onUnderlineChange={handleUnderlineChange}
+        onSaveToMyFiles={currentUser ? handleSaveToMyFiles : null}
+        isSavingToMyFiles={isSavingToMyFiles}
         hasSelectedTextBox={!!selectedTextBox}
       />
 
@@ -2320,7 +2588,11 @@ else if (activeTool === 'sticky') {
                 ref={el => { pageRefs.current[pageNum] = el; }}
                 data-page-num={pageNum}
                 className="relative shadow-md"
-                onClick={() => setSelectedTextBox(null)} // clicking page bg deselects text box
+                onClick={() => {
+                  // clicking page background deselects text box (except the click that just placed one)
+                  if (skipNextPageClickRef.current) { skipNextPageClickRef.current = false; return; }
+                  setSelectedTextBox(null);
+                }}
               >
                 {/* Layer 1: PDF canvas */}
                 <canvas id={`pdf-canvas-${pageNum}`} className="block" />
@@ -2467,9 +2739,10 @@ else if (activeTool === 'sticky') {
                     scale={scale}
                     pageDimensions={pageDimensions[pageNum]}
                     formValues={formValues}
-                    onFieldChange={(name, value) =>
-                      setFormValues(prev => ({ ...prev, [name]: value }))
-                    }
+                    onFieldChange={(name, value) => {
+                      setFormValues(prev => ({ ...prev, [name]: value }));
+                      setFormTouched(true);   // counts as an unsaved change (F-01)
+                    }}
                   />
                 )}
 
@@ -2683,6 +2956,7 @@ else if (activeTool === 'sticky') {
                   if (e.key === 'Enter' && pdfOpenPasswordValue) {
                     const cb = pdfOpenPasswordCallback;
                     setPdfOpenPasswordCallback(null);
+                    pdfPasswordRef.current = pdfOpenPasswordValue;   // B-01: reused for Save, Print, forms
                     cb(pdfOpenPasswordValue);
                   }
                   if (e.key === 'Escape') {
@@ -2727,6 +3001,7 @@ else if (activeTool === 'sticky') {
                   if (!pdfOpenPasswordValue) return;
                   const cb = pdfOpenPasswordCallback;
                   setPdfOpenPasswordCallback(null);
+                  pdfPasswordRef.current = pdfOpenPasswordValue;   // B-01: reused for Save, Print, forms
                   cb(pdfOpenPasswordValue);
                 }}
                 disabled={!pdfOpenPasswordValue}
@@ -2772,6 +3047,7 @@ else if (activeTool === 'sticky') {
           currentFilename={activePdfFilename}
           onClose={() => setMergeModalOpen(false)}
           onMergeComplete={handleMergeComplete}
+          buildPayload={buildSavePayload}
         />
       )}
 
@@ -2779,9 +3055,20 @@ else if (activeTool === 'sticky') {
       {passwordModalOpen && (
         <PasswordModal
           filename={activePdfFilename}
+          displayName={pdfName}
+          buildPayload={buildSavePayload}
           onClose={() => setPasswordModalOpen(false)}
         />
       )}
+
+      {/* ── Plain-English messages (replaces alert(), F-12) ──────────── */}
+      <MessageDialog
+        isOpen={!!messageBox}
+        title={messageBox?.title}
+        message={messageBox?.message}
+        tone={messageBox?.tone}
+        onClose={() => setMessageBox(null)}
+      />
 
     </div>
   );

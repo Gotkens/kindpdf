@@ -3,12 +3,15 @@
 // Controls whether we show the home screen or the PDF viewer.
 // Phase 2.1: Added user auth state, AuthModal, and success/info banners.
 // PWA:       Added beforeinstallprompt listener and install banner.
+// Dec 2026:  Unsaved-changes protection (F-01), fresh viewer per file (F-02),
+//            Sign In on the home screen (F-22).
 
 import React, { useState, useEffect, useRef } from 'react';
 import HomeScreen from './components/HomeScreen';
 import PDFViewer from './components/PDFViewer';
 import AuthModal from './components/AuthModal';
 import MyFilesModal from './components/MyFilesModal';
+import UnsavedChangesDialog from './components/UnsavedChangesDialog';
 
 function App() {
   // ── PDF state ─────────────────────────────────────────────────────────────
@@ -24,6 +27,17 @@ function App() {
 
   // ── My Files modal (Phase 2.2) ────────────────────────────────────────────
   const [showMyFilesModal, setShowMyFilesModal] = useState(false);
+
+  // ── Unsaved-changes protection (F-01) ─────────────────────────────────────
+  // viewerDirty: the open PDF has changes that haven't been saved yet.
+  // pendingLeave: the action (close / open another file) waiting for the
+  //   user's answer in the "Save your changes first?" dialog.
+  // viewerSaveRef: PDFViewer puts its Save function here so the dialog's
+  //   "Save my changes" button can save before leaving.
+  const [viewerDirty, setViewerDirty]   = useState(false);
+  const [pendingLeave, setPendingLeave] = useState(null);
+  const [leaveSaving, setLeaveSaving]   = useState(false);
+  const viewerSaveRef = useRef(null);
 
   // ── PWA install prompt ────────────────────────────────────────────────────
   // The browser fires 'beforeinstallprompt' when the app meets PWA criteria
@@ -103,11 +117,40 @@ function App() {
     setPdfFilename(filename);
   };
 
+  // Run `action` now, or — if the open PDF has unsaved changes — ask first.
+  const requestLeave = (action) => {
+    if (pdfFile && viewerDirty) {
+      setPendingLeave(() => action);
+    } else {
+      action();
+    }
+  };
+
+  // "Save your changes first?" dialog answers
+  const handleLeaveSave = async () => {
+    const save = viewerSaveRef.current;
+    setLeaveSaving(true);
+    const saved = save ? await save() : false;
+    setLeaveSaving(false);
+    const action = pendingLeave;
+    setPendingLeave(null);
+    if (saved && action) { setViewerDirty(false); action(); }
+  };
+  const handleLeaveDiscard = () => {
+    const action = pendingLeave;
+    setPendingLeave(null);
+    setViewerDirty(false);
+    if (action) action();
+  };
+
   // Called when the user clicks "Open a different file"
   const handleClose = () => {
-    setPdfFile(null);
-    setPdfName('');
-    setPdfFilename('');
+    requestLeave(() => {
+      setPdfFile(null);
+      setPdfName('');
+      setPdfFilename('');
+      setViewerDirty(false);
+    });
   };
 
   // ── Auth handlers ─────────────────────────────────────────────────────────
@@ -123,6 +166,7 @@ function App() {
       // If the network call fails we still clear local state
     }
     setCurrentUser(null);
+    setShowMyFilesModal(false);
   };
 
   // Called by AuthModal on successful login or registration
@@ -138,7 +182,7 @@ function App() {
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ filename: pdfFilename }),
+        body: JSON.stringify({ filename: pdfFilename, displayName: pdfName }),
       }).catch(() => {});
     }
   };
@@ -146,11 +190,15 @@ function App() {
   // ── My Files handlers (Phase 2.2) ─────────────────────────────────────────
   // Called when the user clicks "Open" on a file in the My Files modal.
   // Closes the modal and opens the PDF in the viewer — identical to uploading.
+  // Asks first if the currently open PDF has unsaved changes (F-01).
   const handleOpenFileFromLibrary = (storedFilename, originalName) => {
-    setPdfFile(`/api/pdf/${storedFilename}`);
-    setPdfName(originalName);
-    setPdfFilename(storedFilename);
     setShowMyFilesModal(false);
+    requestLeave(() => {
+      setPdfFile(`/api/pdf/${storedFilename}`);
+      setPdfName(originalName);
+      setPdfFilename(storedFilename);
+      setViewerDirty(false);
+    });
   };
 
   return (
@@ -234,6 +282,9 @@ function App() {
       {/* ── Main content: home screen or PDF viewer ───────────────────────── */}
       {pdfFile ? (
         <PDFViewer
+          // key: a brand-new viewer for every file, so nothing (annotations,
+          // undo history, search, selected tools) carries over from the last one (F-02)
+          key={pdfFile}
           pdfUrl={pdfFile}
           pdfName={pdfName}
           pdfFilename={pdfFilename}
@@ -242,14 +293,27 @@ function App() {
           onSignInClick={handleSignInClick}
           onSignOutClick={handleSignOutClick}
           onMyFilesClick={() => setShowMyFilesModal(true)}
+          onDirtyChange={setViewerDirty}
+          saveRef={viewerSaveRef}
         />
       ) : (
         <HomeScreen
           onPdfLoaded={handlePdfLoaded}
           currentUser={currentUser}
+          onSignInClick={handleSignInClick}
+          onSignOutClick={handleSignOutClick}
           onMyFilesClick={() => setShowMyFilesModal(true)}
         />
       )}
+
+      {/* ── "Save your changes first?" (F-01) ─────────────────────────────── */}
+      <UnsavedChangesDialog
+        isOpen={!!pendingLeave}
+        isSaving={leaveSaving}
+        onSave={handleLeaveSave}
+        onDiscard={handleLeaveDiscard}
+        onCancel={() => setPendingLeave(null)}
+      />
 
       {/* ── Auth modal — rendered at root level, sits above everything ────── */}
       <AuthModal

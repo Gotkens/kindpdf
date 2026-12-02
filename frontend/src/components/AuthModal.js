@@ -20,6 +20,7 @@
 //   onAuthSuccess — function({ email, display_name, message })
 
 import React, { useState, useEffect } from 'react';
+import { apiFetch } from '../api';
 
 // ── SVG Icon Components ───────────────────────────────────────────────────────
 
@@ -168,28 +169,19 @@ function AuthModal({ isOpen, onClose, initialView, onAuthSuccess }) {
     setApiError('');
     setSignInErrors({});
 
-    try {
-      const resp = await fetch('/api/auth/login', {
-        method:  'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body:    JSON.stringify({ email: signInEmail, password: signInPassword }),
-        credentials: 'same-origin',
+    const { ok, data, error } = await apiFetch('/api/auth/login', {
+      json: { email: signInEmail, password: signInPassword },
+    });
+    setLoading(false);
+    if (!ok) {
+      setApiError(error);
+    } else {
+      onAuthSuccess({
+        email:        data.email,
+        display_name: data.display_name,
+        message:      "You're signed in!",
       });
-      const data = await resp.json();
-      if (!resp.ok) {
-        setApiError(data.error || 'Something went wrong. Please try again.');
-      } else {
-        onAuthSuccess({
-          email:        data.email,
-          display_name: data.display_name,
-          message:      "You're signed in!",
-        });
-        onClose();
-      }
-    } catch {
-      setApiError('Could not connect to the server. Please check your connection and try again.');
-    } finally {
-      setLoading(false);
+      onClose();
     }
   };
 
@@ -206,32 +198,19 @@ function AuthModal({ isOpen, onClose, initialView, onAuthSuccess }) {
     setApiError('');
     setRegErrors({});
 
-    try {
-      const resp = await fetch('/api/auth/register', {
-        method:  'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body:    JSON.stringify({
-          email:        regEmail,
-          password:     regPassword,
-          display_name: regName,
-        }),
-        credentials: 'same-origin',
+    const { ok, data, error } = await apiFetch('/api/auth/register', {
+      json: { email: regEmail, password: regPassword, display_name: regName },
+    });
+    setLoading(false);
+    if (!ok) {
+      setApiError(error);
+    } else {
+      onAuthSuccess({
+        email:        data.email,
+        display_name: data.display_name,
+        message:      'Welcome to KindPDF!',
       });
-      const data = await resp.json();
-      if (!resp.ok) {
-        setApiError(data.error || 'Something went wrong. Please try again.');
-      } else {
-        onAuthSuccess({
-          email:        data.email,
-          display_name: data.display_name,
-          message:      'Welcome to KindPDF!',
-        });
-        onClose();
-      }
-    } catch {
-      setApiError('Could not connect to the server. Please check your connection and try again.');
-    } finally {
-      setLoading(false);
+      onClose();
     }
   };
 

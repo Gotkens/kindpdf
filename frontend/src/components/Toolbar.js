@@ -6,6 +6,7 @@
 // Every button has a tooltip (design rule #6).
 
 import React, { useState } from 'react';
+import AccountControls from './AccountControls';
 
 function Toolbar({
   currentPage,       // Current page number (1-based), updated as user scrolls
@@ -38,20 +39,6 @@ function Toolbar({
   onSearchClear,       // Callback: clear search and remove highlights
   searchExecuted,      // True after the user pressed Enter and a search ran; false while typing
 }) {
-  // Derive a 1–2 letter avatar from display_name or email prefix
-  const getInitials = (user) => {
-    const name = user.display_name || user.email.split('@')[0];
-    return name
-      .split(' ')
-      .map((part) => part[0])
-      .join('')
-      .toUpperCase()
-      .slice(0, 2);
-  };
-
-  // The label shown next to the avatar (display name or email prefix)
-  const getDisplayLabel = (user) =>
-    user.display_name || user.email.split('@')[0];
   // Local state for the page number input field
   const [pageInputValue, setPageInputValue] = useState(currentPage);
 
@@ -354,73 +341,13 @@ function Toolbar({
       {/* Divider */}
       <div className="w-px h-8 bg-gray-200 mx-1 hidden sm:block" aria-hidden="true" />
 
-      {/* ── Auth Controls (Phase 2.1) ── */}
-      {currentUser ? (
-        /* Logged-in state: avatar circle + display name + Sign Out button */
-        <div className="flex items-center gap-2">
-          {/* Avatar circle with user initials */}
-          <div
-            className="w-8 h-8 rounded-full bg-blue-600 flex items-center justify-center flex-shrink-0"
-            aria-hidden="true"
-            title={currentUser.email}
-          >
-            <span className="text-white text-xs font-bold select-none">
-              {getInitials(currentUser)}
-            </span>
-          </div>
-
-          {/* Display name (hidden on very small screens) */}
-          <span className="hidden md:block text-sm font-medium text-gray-700 max-w-[120px] truncate"
-            title={getDisplayLabel(currentUser)}>
-            {getDisplayLabel(currentUser)}
-          </span>
-
-          {/* My Files button (Phase 2.2) */}
-          <button
-            onClick={onMyFilesClick}
-            title="View and open your saved PDF files"
-            aria-label="My Files"
-            className="flex items-center gap-1.5 px-3 py-2 rounded-lg text-gray-700 hover:bg-gray-100 transition-colors text-sm font-medium"
-          >
-            {/* Folder icon */}
-            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
-                d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V7z" />
-            </svg>
-            <span className="hidden sm:inline">My Files</span>
-          </button>
-
-          {/* Sign Out button */}
-          <button
-            onClick={onSignOutClick}
-            title="Sign out of your account"
-            aria-label="Sign out"
-            className="flex items-center gap-1.5 px-3 py-2 rounded-lg text-gray-600 hover:bg-gray-100 transition-colors text-sm font-medium"
-          >
-            {/* Door-exit icon */}
-            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
-                d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" />
-            </svg>
-            <span className="hidden sm:inline">Sign Out</span>
-          </button>
-        </div>
-      ) : (
-        /* Logged-out state: subtle Sign In button */
-        <button
-          onClick={onSignInClick}
-          title="Sign in to save your files to the cloud"
-          aria-label="Sign in to KindPDF"
-          className="flex items-center gap-1.5 px-3 py-2 rounded-lg border border-gray-300 text-gray-700 hover:bg-gray-50 transition-colors text-sm font-medium"
-        >
-          {/* Person icon */}
-          <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
-              d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
-          </svg>
-          <span>Sign In</span>
-        </button>
-      )}
+      {/* ── Auth Controls (Phase 2.1) — shared with the Home screen (F-22) ── */}
+      <AccountControls
+        currentUser={currentUser}
+        onSignInClick={onSignInClick}
+        onSignOutClick={onSignOutClick}
+        onMyFilesClick={onMyFilesClick}
+      />
 
     </div>
   );

@@ -6,8 +6,10 @@
 // Answer: yes — there's one big action and clear instructions.
 
 import React, { useState, useCallback } from 'react';
+import AccountControls from './AccountControls';
+import { apiFetch } from '../api';
 
-function HomeScreen({ onPdfLoaded, currentUser, onMyFilesClick }) {
+function HomeScreen({ onPdfLoaded, currentUser, onSignInClick, onSignOutClick, onMyFilesClick }) {
   const [isDragging, setIsDragging] = useState(false);  // Highlight drop zone when dragging
   const [isLoading, setIsLoading] = useState(false);    // Show spinner during upload
   const [errorMessage, setErrorMessage] = useState(''); // Plain English errors
@@ -25,34 +27,21 @@ function HomeScreen({ onPdfLoaded, currentUser, onMyFilesClick }) {
 
     setIsLoading(true);
 
-    try {
-      const formData = new FormData();
-      formData.append('file', file);
+    const formData = new FormData();
+    formData.append('file', file);
 
-      const response = await fetch('/api/upload', {
-        method: 'POST',
-        body: formData,
-      });
+    // apiFetch never throws and always gives a plain-English error (F-11),
+    // e.g. "That file is too big…" instead of "Could not connect".
+    const { ok, data, error } = await apiFetch('/api/upload', { method: 'POST', body: formData });
+    setIsLoading(false);
 
-      const data = await response.json();
-
-      if (!response.ok) {
-        // Server returned an error — show the plain English message from the backend
-        setErrorMessage(data.error || 'Something went wrong. Please try again.');
-        return;
-      }
-
-      // Success! Tell the parent component to switch to the viewer
-      onPdfLoaded(data.filename, data.original_name);
-
-    } catch (err) {
-      // Network error or server not running
-      setErrorMessage(
-        'Could not connect to KindPDF. Make sure the app is running and try again.'
-      );
-    } finally {
-      setIsLoading(false);
+    if (!ok) {
+      setErrorMessage(error);
+      return;
     }
+
+    // Success! Tell the parent component to switch to the viewer
+    onPdfLoaded(data.filename, data.original_name);
   };
 
   // Drag and drop handlers
@@ -82,7 +71,7 @@ function HomeScreen({ onPdfLoaded, currentUser, onMyFilesClick }) {
     <div className="min-h-screen bg-gray-50 flex flex-col">
 
       {/* ── Header ── */}
-      <header className="bg-white border-b border-gray-200 px-6 py-4">
+      <header className="bg-white border-b border-gray-200 px-6 py-4 flex items-center justify-between gap-3 flex-wrap">
         <div className="flex items-center gap-3">
           {/* Logo mark */}
           <div className="w-9 h-9 bg-blue-600 rounded-lg flex items-center justify-center">
@@ -93,6 +82,14 @@ function HomeScreen({ onPdfLoaded, currentUser, onMyFilesClick }) {
             <p className="text-sm text-gray-500">The PDF editor anyone can use</p>
           </div>
         </div>
+
+        {/* Sign In / account buttons — available before opening any file (F-22) */}
+        <AccountControls
+          currentUser={currentUser}
+          onSignInClick={onSignInClick}
+          onSignOutClick={onSignOutClick}
+          onMyFilesClick={onMyFilesClick}
+        />
       </header>
 
       {/* ── Main content ── */}

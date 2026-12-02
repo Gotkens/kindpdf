@@ -38,3 +38,9 @@ backend/uploads/
 
 # Review helper output
 _review_copy/
+
+# Local helper output / leftovers from the Dec 2026 recovery
+git_log.txt
+copy_for_review.bat
+.git_broken/
+backend/venv_broken/

@@ -8,6 +8,13 @@
 # Phase 2.1: User accounts + auth (Flask-Login, SQLAlchemy, SQLite dev fallback)
 # Phase 2.2: File storage ("My Files") + claim-on-login endpoint
 #
+# Dec 2, 2026 review fixes: shared build_output_doc() pipeline so Save / Print /
+# Lock / Unlock / Extract / Merge all include the user's edits; protected-file
+# password support (X-PDF-Password header / sourcePassword); friendly error
+# messages only (no raw errors or stack traces); real file names kept for
+# display; italic + style round-trip for text boxes; lower strike-through line;
+# PDFs returned from memory; debug mode only with KINDPDF_DEBUG=1.
+#
 # RESTORED Dec 2, 2026: the local copy of this file was lost. This version is the
 # GitHub copy (Mar 30, 2026) with Phase 2.1 / 2.2 / session-7 backend work rebuilt
 # from the CLAUDE.md session notes so it matches the April 17 frontend.
@@ -36,20 +43,27 @@
 #   POST   /api/auth/google              — stub (501 "coming soon")
 #   POST   /api/auth/apple               — stub (501 "coming soon")
 
+import functools
+import io
+import json
 import os
 import re
 import secrets
 import time
 import uuid
 from datetime import datetime, timezone
+from urllib.parse import unquote
 
-from flask import Flask, request, jsonify, send_from_directory
+import fitz  # PyMuPDF
+
+from flask import Flask, request, jsonify, send_file, send_from_directory
 from flask_cors import CORS
 from flask_login import (
     LoginManager, UserMixin, current_user, login_required, login_user, logout_user,
 )
 from flask_sqlalchemy import SQLAlchemy
 from werkzeug.security import check_password_hash, generate_password_hash
+from werkzeug.exceptions import HTTPException
 from werkzeug.utils import secure_filename
 
 app = Flask(__name__)
@@ -132,6 +146,8 @@ def _resolve_database_url():
 app.config['SECRET_KEY'] = _load_secret_key()
 app.config['SQLALCHEMY_DATABASE_URI'] = _resolve_database_url()
 app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
+# Largest upload / request accepted (matches nginx client_max_body_size).
+app.config['MAX_CONTENT_LENGTH'] = 50 * 1024 * 1024
 app.config['SESSION_COOKIE_HTTPONLY'] = True
 app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'
 app.config['REMEMBER_COOKIE_HTTPONLY'] = True
@@ -246,8 +262,7 @@ def merge_rects_into_lines(rects):
     if not rects:
         return rects
     # Sort top-to-bottom, then left-to-right within each line
-    sorted_rects = sorted(rects, key=lambda r: (r['y'] if abs(r['y'] - rects[0]['y']) >= 4 else 0, r['x']))
-    # Re-sort properly: primary key y (grouped by 4px tolerance), secondary key x
+    # Primary key y (grouped by 4px tolerance), secondary key x
     sorted_rects = sorted(rects, key=lambda r: (round(r['y'] / 4), r['x']))
     merged = []
     cur = None
@@ -382,191 +397,463 @@ def hello():
     return jsonify({'message': 'KindPDF backend is running!'})
 
 
+# ============================================================
+# SHARED PDF HELPERS (review fixes, Dec 2, 2026)
+#   - open_pdf():          opens a stored PDF, unlocking it with the user's
+#                          password when needed (B-01)
+#   - build_output_doc():  ONE pipeline that applies the user's staged edits
+#                          (page order, rotation, annotations, form values).
+#                          Save, Print, Lock, Extract and Merge all use it, so
+#                          every output contains the user's work (F-03/F-04/F-05/B-03)
+#   - pdf_download():      returns a PDF from memory (no temp file left behind)
+#   - UserFacingError:     an error whose message is safe to show the user (B-02)
+# ============================================================
+
+class UserFacingError(Exception):
+    """An error with a plain-English message that can be shown to the user."""
+    def __init__(self, message, status=400):
+        super().__init__(message)
+        self.message = message
+        self.status = status
+
+
+@app.errorhandler(UserFacingError)
+def _handle_user_facing_error(err):
+    return jsonify({'error': err.message}), err.status
+
+
+# Plain-English text for HTTP errors raised by Flask itself (e.g. file too big).
+_FRIENDLY_HTTP_ERRORS = {
+    400: 'Something about that request was not right. Please try again.',
+    404: 'That item could not be found. Please open the file again.',
+    405: 'That action is not available.',
+    413: 'That file is too big. The largest file KindPDF can open is 50 MB.',
+}
+
+
+@app.errorhandler(Exception)
+def _handle_unexpected_error(err):
+    """
+    Last line of defence: never send raw error text or stack traces to the
+    browser (design rule #8). The real error is written to the server log.
+    """
+    if isinstance(err, HTTPException):
+        if request.path.startswith('/api/'):
+            msg = _FRIENDLY_HTTP_ERRORS.get(err.code, 'Something went wrong. Please try again.')
+            return jsonify({'error': msg}), err.code
+        return err
+    app.logger.exception('KindPDF: unexpected error on %s', request.path)
+    return jsonify({'error': 'Something went wrong on our side. Please try again.'}), 500
+
+
+def _stored_path(filename, missing_message='The file was not found. Please open it again and try again.'):
+    """Return the safe on-disk path of a stored PDF, or raise a friendly 404."""
+    safe = secure_filename(filename or '')
+    path = os.path.join(UPLOAD_FOLDER, safe)
+    if not safe or not os.path.exists(path):
+        raise UserFacingError(missing_message, 404)
+    return path
+
+
+def source_password(data=None):
+    """
+    The password the user typed to open a protected PDF (B-01).
+    Sent in the JSON body as "sourcePassword" or in the X-PDF-Password header
+    (URL-encoded so any character is safe in an HTTP header).
+    """
+    if data and data.get('sourcePassword'):
+        return str(data.get('sourcePassword'))
+    header = request.headers.get('X-PDF-Password', '')
+    return unquote(header) if header else ''
+
+
+def open_pdf(path, password='',
+             wrong_password_message='This file is password-protected. Please close it, '
+                                    'open it again and enter its password.'):
+    """Open a PDF with PyMuPDF, unlocking it with the password when required."""
+    doc = fitz.open(path)
+    if doc.needs_pass and doc.is_encrypted:
+        if not password or not doc.authenticate(password):
+            doc.close()
+            raise UserFacingError(wrong_password_message, 401)
+    return doc
+
+
+def _was_encrypted(doc):
+    """True if the opened file had password protection (still true after unlocking)."""
+    return bool((doc.metadata or {}).get('encryption'))
+
+
+def pdf_download(doc, download_name, keep_password='', as_attachment=True):
+    """
+    Return a PDF document as a download built in memory.
+    keep_password: if given, the output is protected with this password again
+    (so saving a protected file never silently removes its protection).
+    """
+    kwargs = dict(garbage=4, deflate=True)
+    if keep_password:
+        kwargs.update(encryption=fitz.PDF_ENCRYPT_AES_256,
+                      user_pw=keep_password, owner_pw=keep_password)
+    else:
+        kwargs.update(encryption=fitz.PDF_ENCRYPT_NONE)
+    data = doc.tobytes(**kwargs)
+    doc.close()
+    return send_file(io.BytesIO(data), mimetype='application/pdf',
+                     as_attachment=as_attachment, download_name=download_name)
+
+
+def clean_display_name(name, fallback='document.pdf'):
+    """
+    Keep the user's real file name for display (B-07): strip any folder path and
+    control characters, but keep accents and non-English letters.
+    """
+    name = (name or '').replace('\\', '/').split('/')[-1]
+    name = ''.join(ch for ch in name if ch.isprintable()).strip()
+    if not name:
+        name = fallback
+    if not name.lower().endswith('.pdf'):
+        name += '.pdf'
+    return name[:255]
+
+
+def stored_name_for(display_name):
+    """
+    Build a safe, unique on-disk name: "{uuid}_{ascii-safe-stem}.pdf".
+    secure_filename() removes non-English letters, so the stem can be empty —
+    then "document" is used. The real name is kept separately for display.
+    """
+    stem = secure_filename(os.path.splitext(display_name)[0]) or 'document'
+    return f'{uuid.uuid4()}_{stem[:120]}.pdf'
+
+
+# ── Text box fonts (F-23 italic, B-08 style round-trip) ──────────────────────
+# PDF's 12 built-in ("Base 14") text fonts, by family and style.
+_BASE14 = {
+    'helv': {(False, False): 'helv', (True, False): 'hebo', (False, True): 'heit', (True, True): 'hebi'},
+    'times': {(False, False): 'tiro', (True, False): 'tibo', (False, True): 'tiit', (True, True): 'tibi'},
+    'cour': {(False, False): 'cour', (True, False): 'cobo', (False, True): 'coit', (True, True): 'cobi'},
+}
+_SERIF_HINTS = ('times', 'georgia', 'garamond', 'serif', 'palatino', 'cambria', 'book', 'baskerville', 'merriweather')
+_MONO_HINTS = ('courier', 'mono', 'consolas', 'menlo', 'code')
+
+
+def base14_fontname(font_family, is_bold, is_italic):
+    fam = (font_family or '').lower()
+    if any(h in fam for h in _MONO_HINTS):
+        family = 'cour'
+    elif any(h in fam for h in _SERIF_HINTS) and 'sans' not in fam:
+        family = 'times'
+    else:
+        family = 'helv'
+    return _BASE14[family][(bool(is_bold), bool(is_italic))]
+
+
+# Text box style is stored as JSON in the annotation's "subject" so KindPDF can
+# restore font, size, bold, italic and underline when the file is reopened.
+_TEXTBOX_STYLE_PREFIX = 'kindpdf-style:'
+
+# Strike-through line position (F-24). MuPDF draws the StrikeOut line at ~55 %
+# of the quad height from the top, which runs along the TOP of lower-case
+# letters. Shrinking the quad's top by this fraction moves the line down to
+# ~72 % of the text height — through the middle of lower-case letters.
+_STRIKE_TOP_TRIM = 0.378
+_STRIKE_MARKER = 'kindpdf-strike-v2'
+
+
+def _write_annotations(page, page_annotations):
+    """Write one page's KindPDF annotations as native PDF annotation objects."""
+    import base64
+    for ann in page_annotations:
+        ann_type  = ann.get('type')
+        color_rgb = parse_color(ann.get('color', '#000000'))
+        opacity   = parse_fill_opacity(ann.get('color', ''))
+
+        if ann_type in ('highlight', 'underline', 'strikethrough'):
+            rects = ann.get('rects', [])
+            if not rects:
+                continue
+            if ann_type == 'strikethrough':
+                quads = [fitz.Rect(r['x'], r['y'] + r['h'] * _STRIKE_TOP_TRIM,
+                                   r['x'] + r['w'], r['y'] + r['h']).quad for r in rects]
+                annot = page.add_strikeout_annot(quads)
+                annot.set_info(subject=_STRIKE_MARKER)
+            else:
+                quads = [fitz.Rect(r['x'], r['y'], r['x'] + r['w'], r['y'] + r['h']).quad for r in rects]
+                annot = (page.add_highlight_annot(quads) if ann_type == 'highlight'
+                         else page.add_underline_annot(quads))
+            annot.set_colors(stroke=color_rgb)
+            if ann_type == 'highlight':
+                annot.set_opacity(min(opacity, 0.45))
+            annot.update()
+
+        elif ann_type == 'pen':
+            points = ann.get('points', [])
+            if len(points) >= 2:
+                ink = page.add_ink_annot([[(p['x'], p['y']) for p in points]])
+                ink.set_colors(stroke=color_rgb)
+                ink.set_border(width=ann.get('width', 2))
+                ink.update()
+
+        elif ann_type == 'textbox':
+            text = ann.get('text', '')
+            if not text:
+                continue
+            x, y      = ann.get('x', 0), ann.get('y', 0)
+            font_size = ann.get('fontSize', 14)
+            lines     = text.split('\n')
+            max_chars = max(len(l) for l in lines) if lines else 1
+            box_w     = max(max_chars * font_size * 0.55 + 16, 80)
+            box_h     = len(lines) * font_size * 1.4 + 10
+            tb = page.add_freetext_annot(
+                fitz.Rect(x, y, x + box_w, y + box_h), text,
+                fontsize=font_size,
+                fontname=base14_fontname(ann.get('fontFamily'), ann.get('isBold'), ann.get('isItalic')),
+                text_color=color_rgb, fill_color=None, rotate=0, align=0,
+            )
+            style = {
+                'fontSize': font_size, 'fontFamily': ann.get('fontFamily') or '',
+                'isBold': bool(ann.get('isBold')), 'isItalic': bool(ann.get('isItalic')),
+                'isUnderline': bool(ann.get('isUnderline')),
+            }
+            tb.set_info(subject=_TEXTBOX_STYLE_PREFIX + json.dumps(style))
+            tb.update()
+
+        elif ann_type == 'sticky':
+            text = ann.get('text', '')
+            if text:
+                sticky = page.add_text_annot(fitz.Point(ann.get('x', 0), ann.get('y', 0)), text, icon='Note')
+                sticky.set_colors(stroke=(0.99, 0.85, 0.20))
+                sticky.update()
+
+        elif ann_type == 'signature':
+            data_url = ann.get('dataUrl', '')
+            if data_url and ',' in data_url:
+                x, y = ann.get('x', 0), ann.get('y', 0)
+                rect = fitz.Rect(x, y, x + ann.get('width', 200), y + ann.get('height', 80))
+                page.insert_image(rect, stream=base64.b64decode(data_url.split(',', 1)[1]),
+                                  keep_proportion=False)
+
+
+def build_output_doc(data, filename_key='filename'):
+    """
+    Open the working PDF and apply all of the user's staged edits, in order:
+      1. page order / deletions   (pageOrder: original 1-based page numbers in display order)
+      2. extra rotations          (pageRotations: {"origPage": degrees})
+      3. annotations              (annotations: {"origPage": [ ... ]})
+      4. form field values        (formValues: {"fieldName": value})
+
+    Returns (doc, orig_to_new_idx, password) where orig_to_new_idx maps an
+    original page number to its 0-based position in the output, and password is
+    the file's open password ('' if it isn't protected).
+    """
+    path = _stored_path(data.get(filename_key),
+                        'The original file was not found. Please open it again and try again.')
+    password = source_password(data)
+    doc = open_pdf(path, password)
+    if not _was_encrypted(doc):
+        password = ''
+
+    try:
+        page_order     = data.get('pageOrder') or []
+        page_rotations = data.get('pageRotations') or {}
+        annotations    = data.get('annotations') or {}
+        form_values    = data.get('formValues') or {}
+
+        if page_order:
+            page_order = [int(p) for p in page_order if 1 <= int(p) <= doc.page_count]
+            orig_to_new_idx = {orig: new for new, orig in enumerate(page_order)}
+            doc.select([p - 1 for p in page_order])
+        else:
+            orig_to_new_idx = {i + 1: i for i in range(doc.page_count)}
+
+        for orig_str, rotation in page_rotations.items():
+            new_idx = orig_to_new_idx.get(int(orig_str))
+            if new_idx is not None and 0 <= new_idx < doc.page_count:
+                page = doc[new_idx]
+                page.set_rotation((page.rotation + int(rotation)) % 360)
+
+        for page_str, page_annotations in annotations.items():
+            new_idx = orig_to_new_idx.get(int(page_str))
+            if new_idx is None or not (0 <= new_idx < doc.page_count):
+                continue   # page was deleted
+            _write_annotations(doc[new_idx], page_annotations or [])
+
+        if form_values:
+            for page in doc:
+                for widget in page.widgets():
+                    name = widget.field_name or ''
+                    if name in form_values:
+                        set_widget_value(doc, widget, form_values[name])
+
+    except Exception:
+        doc.close()   # don't leave the file open if an edit fails
+        raise
+
+    return doc, orig_to_new_idx, password
+
+
+def friendly_errors(message):
+    """
+    Decorator: if a route fails unexpectedly, log the real error and show the
+    user `message` instead of raw error text (B-02).
+    """
+    def deco(fn):
+        @functools.wraps(fn)
+        def wrapper(*args, **kwargs):
+            try:
+                return fn(*args, **kwargs)
+            except (UserFacingError, HTTPException):
+                raise
+            except Exception:
+                app.logger.exception('KindPDF: error in %s', fn.__name__)
+                raise UserFacingError(message, 500)
+        return wrapper
+    return deco
+
+
+def _json_body():
+    data = request.get_json(silent=True)
+    if not data:
+        raise UserFacingError('Nothing was received. Please try again.', 400)
+    return data
+
+
+def _name_with_suffix(display_name, suffix):
+    stem = os.path.splitext(clean_display_name(display_name))[0]
+    return f'{stem}{suffix}.pdf'
+
+
 @app.route('/api/upload', methods=['POST'])
+@friendly_errors('Something went wrong while opening your file. Please try again.')
 def upload_pdf():
     """
-    Receive a PDF file from the browser.
-    Save it with a unique name and return the filename so the
-    frontend can request it back for viewing.
+    Receive a PDF file from the browser and store it with a unique name.
+    Returns { success, filename (stored name), original_name (display name) }.
+    Signed-in users get the file added to My Files, unless ?library=0 is passed
+    (used by "Insert Another PDF", whose second file shouldn't clutter My Files).
     """
-    try:
-        if 'file' not in request.files:
-            return jsonify({'error': 'No file was sent. Please choose a PDF file.'}), 400
+    if 'file' not in request.files:
+        raise UserFacingError('No file was sent. Please choose a PDF file.', 400)
+    file = request.files['file']
+    if file.filename == '':
+        raise UserFacingError('No file was selected. Please choose a PDF file.', 400)
+    if not allowed_file(file.filename):
+        raise UserFacingError('That file type is not supported. Please choose a PDF file.', 400)
 
-        file = request.files['file']
+    display_name    = clean_display_name(file.filename)
+    stored_filename = stored_name_for(display_name)
+    save_path = os.path.join(UPLOAD_FOLDER, stored_filename)
+    file.save(save_path)
 
-        if file.filename == '':
-            return jsonify({'error': 'No file was selected. Please choose a PDF file.'}), 400
+    if current_user.is_authenticated and request.args.get('library') != '0':
+        try:
+            db.session.add(UserFile(
+                user_id=current_user.id,
+                original_filename=display_name,
+                stored_filename=stored_filename,
+                file_size=os.path.getsize(save_path),
+            ))
+            db.session.commit()
+        except Exception:
+            db.session.rollback()
+            app.logger.exception('KindPDF: could not record upload in My Files')
 
-        if not allowed_file(file.filename):
-            return jsonify({'error': 'That file type is not supported. Please choose a PDF file.'}), 400
-
-        unique_id = str(uuid.uuid4())
-        safe_name = secure_filename(file.filename)
-        stored_filename = f"{unique_id}_{safe_name}"
-
-        save_path = os.path.join(UPLOAD_FOLDER, stored_filename)
-        file.save(save_path)
-
-        # Phase 2.2: signed-in users get the file added to My Files.
-        # Non-fatal — if the database write fails the upload still succeeds.
-        if current_user.is_authenticated:
-            try:
-                db.session.add(UserFile(
-                    user_id=current_user.id,
-                    original_filename=safe_name[:255],
-                    stored_filename=stored_filename,
-                    file_size=os.path.getsize(save_path),
-                ))
-                db.session.commit()
-            except Exception as db_err:
-                db.session.rollback()
-                print(f'KindPDF: could not record upload in My Files: {db_err}')
-
-        return jsonify({
-            'success': True,
-            'filename': stored_filename,
-            'original_name': safe_name
-        })
-
-    except Exception as e:
-        import traceback
-        return jsonify({'error': str(e), 'trace': traceback.format_exc()}), 500
+    return jsonify({'success': True, 'filename': stored_filename, 'original_name': display_name})
 
 
 @app.route('/api/pdf/<filename>')
 def serve_pdf(filename):
     """Serve a stored PDF file back to the browser for rendering."""
-    return send_from_directory(UPLOAD_FOLDER, filename)
+    return send_from_directory(UPLOAD_FOLDER, secure_filename(filename))
 
 
 @app.route('/api/annotations/<filename>')
 def get_annotations(filename):
     """
-    Read existing native PDF annotations from a stored file and return them
-    as a JSON array in KindPDF's annotation format.
+    Read existing native PDF annotations and return them in KindPDF's format,
+    so previously saved annotations reopen as editable objects.
+    Protected files are unlocked with the X-PDF-Password header (B-01).
+    Always returns a JSON array — empty if anything goes wrong, so the PDF
+    still opens cleanly.
 
-    Called by the frontend immediately after a PDF finishes loading, so any
-    annotations that were previously saved (as native PDF annotation objects)
-    reappear as fully editable, undoable annotations when the file is re-opened.
-
-    PyMuPDF annotation type integers → KindPDF type strings:
-      0  → "sticky"        (PDF Text — the sticky-note icon)
-      2  → "textbox"       (PDF FreeText)
-      8  → "highlight"     (PDF Highlight)
-      9  → "underline"     (PDF Underline)
-      11 → "strikethrough" (PDF StrikeOut)
-      15 → "pen"           (PDF Ink — freehand drawing)
-
-    Returns an empty JSON array (not an error) if:
-      - The file has no native annotations
-      - The file does not exist
-      - Any error occurs during reading
-    This ensures the PDF always opens cleanly even if round-trip loading fails.
-
-    Coordinate note: PyMuPDF uses the same top-left origin as the KindPDF
-    frontend. Coordinates are returned in PDF points at scale=1, matching the
-    format that drawSingleAnnotation() and the save route already use.
+      PDF Text → sticky · FreeText → textbox · Highlight → highlight
+      Underline → underline · StrikeOut → strikethrough · Ink → pen
     """
+    TYPE_MAP = {0: 'sticky', 2: 'textbox', 8: 'highlight', 9: 'underline', 11: 'strikethrough', 15: 'pen'}
+    loaded = []
     try:
-        import fitz
-    except ImportError:
-        return jsonify({'error': 'PyMuPDF is required for annotation reading.'}), 500
-
-    safe_filename = secure_filename(filename)
-    filepath = os.path.join(UPLOAD_FOLDER, safe_filename)
-
-    # Return an empty array gracefully if the file isn't there — the PDF still opens clean.
-    if not os.path.exists(filepath):
-        return jsonify([])
-
-    # Map PyMuPDF type integers to KindPDF type strings.
-    TYPE_MAP = {
-        0:  'sticky',
-        2:  'textbox',
-        8:  'highlight',
-        9:  'underline',
-        11: 'strikethrough',
-        15: 'pen',
-    }
-
-    loaded_annotations = []
-    try:
-        doc = fitz.open(filepath)
+        path = _stored_path(filename)
+        doc = open_pdf(path, source_password())
         for page_idx in range(doc.page_count):
-            page    = doc[page_idx]
-            page_num = page_idx + 1  # KindPDF uses 1-based page numbers
-
+            page = doc[page_idx]
+            page_num = page_idx + 1
             for ann_idx, annot in enumerate(page.annots()):
-                type_int = annot.type[0]
-                kind     = TYPE_MAP.get(type_int)
+                kind = TYPE_MAP.get(annot.type[0])
                 if kind is None:
-                    continue  # Skip annotation types KindPDF doesn't know about
-
-                text_content = annot.info.get('content', '') or ''
-                color_str    = _fitz_color_to_rgba(annot.colors, kind)
-
+                    continue
+                info = annot.info or {}
                 ann_obj = {
                     'id':    f'loaded-{page_num}-{ann_idx}',
                     'type':  kind,
                     'page':  page_num,
-                    'color': color_str,
-                    'text':  text_content,
+                    'color': _fitz_color_to_rgba(annot.colors, kind),
+                    'text':  info.get('content', '') or '',
                 }
+                subject = info.get('subject', '') or ''
 
                 if kind == 'sticky':
-                    # The icon's top-left corner is the placement point.
-                    ann_obj['x']        = annot.rect.x0
-                    ann_obj['y']        = annot.rect.y0
-                    ann_obj['fontSize'] = 12
+                    ann_obj.update(x=annot.rect.x0, y=annot.rect.y0, fontSize=12)
 
                 elif kind == 'textbox':
-                    # FreeText: top-left of the annotation rect.
-                    # Font size was stored in the subject field at save time for exact recovery.
-                    ann_obj['x'] = annot.rect.x0
-                    ann_obj['y'] = annot.rect.y0
-                    subject = annot.info.get('subject', '') or ''
-                    try:
-                        ann_obj['fontSize'] = int(float(subject))
-                    except (ValueError, TypeError):
-                        ann_obj['fontSize'] = 14  # Fallback for textboxes from other apps
+                    ann_obj.update(x=annot.rect.x0, y=annot.rect.y0, fontSize=14)
+                    if subject.startswith(_TEXTBOX_STYLE_PREFIX):
+                        try:
+                            style = json.loads(subject[len(_TEXTBOX_STYLE_PREFIX):])
+                            ann_obj['fontSize'] = int(float(style.get('fontSize', 14)))
+                            if style.get('fontFamily'):
+                                ann_obj['fontFamily'] = style['fontFamily']
+                            ann_obj['isBold'] = bool(style.get('isBold'))
+                            ann_obj['isItalic'] = bool(style.get('isItalic'))
+                            ann_obj['isUnderline'] = bool(style.get('isUnderline'))
+                        except (ValueError, TypeError):
+                            pass
+                    else:
+                        try:   # files saved before Dec 2026 stored only the font size
+                            ann_obj['fontSize'] = int(float(subject))
+                        except (ValueError, TypeError):
+                            pass
 
                 elif kind in ('highlight', 'underline', 'strikethrough'):
-                    # Markup annotations store geometry as quad vertices (4 pts per region).
                     verts = annot.vertices
                     if verts:
-                        ann_obj['rects'] = _annot_quads_to_rects(verts)
+                        rects = _annot_quads_to_rects(verts)
                     else:
-                        # Fall back to bounding rect if no vertices present.
                         r = annot.rect
-                        ann_obj['rects'] = [{'x': r.x0, 'y': r.y0,
-                                             'w': r.x1 - r.x0, 'h': r.y1 - r.y0}]
+                        rects = [{'x': r.x0, 'y': r.y0, 'w': r.x1 - r.x0, 'h': r.y1 - r.y0}]
+                    if kind == 'strikethrough' and subject == _STRIKE_MARKER:
+                        # Undo the save-time trim so the on-screen rect covers the full text height.
+                        for r in rects:
+                            full_h = r['h'] / (1 - _STRIKE_TOP_TRIM)
+                            r['y'] -= full_h * _STRIKE_TOP_TRIM
+                            r['h'] = full_h
+                    ann_obj['rects'] = rects
 
                 elif kind == 'pen':
-                    # PyMuPDF Ink annotation vertices are a list of strokes, where each
-                    # stroke is itself a list of (x, y) point pairs — NOT a flat list of
-                    # points. We flatten all strokes into one point list because KindPDF
-                    # stores each pen stroke as a single annotation with one point list.
-                    # (We write one Ink annotation per KindPDF pen stroke at save time,
-                    # so there will always be exactly one stroke in annot.vertices here.)
-                    # Stroke width was stored via set_border at save time and is recovered here.
                     points = []
-                    if annot.vertices:
-                        for stroke in annot.vertices:      # outer loop: each stroke
-                            for pt in stroke:              # inner loop: each point in stroke
-                                points.append({'x': pt[0], 'y': pt[1]})
+                    for stroke in (annot.vertices or []):
+                        for pt in stroke:
+                            points.append({'x': pt[0], 'y': pt[1]})
                     ann_obj['points'] = points
-                    ann_obj['width']  = annot.border.get('width', 2)
+                    ann_obj['width'] = annot.border.get('width', 2)
 
-                loaded_annotations.append(ann_obj)
-
+                loaded.append(ann_obj)
         doc.close()
-
-    except Exception as e:
-        print(f'KindPDF: error reading annotations from {safe_filename}: {e}')
-        return jsonify([])  # Return empty array — PDF still opens clean
-
-    return jsonify(loaded_annotations)
+    except UserFacingError:
+        return jsonify([])   # e.g. protected file opened without its password
+    except Exception:
+        app.logger.warning('KindPDF: could not read annotations from %s', filename, exc_info=True)
+        return jsonify([])
+    return jsonify(loaded)
 
 
 def pdf_string(s):
@@ -651,434 +938,87 @@ def set_widget_value(doc, widget, new_value):
 
 
 @app.route('/api/save-annotations', methods=['POST'])
+@friendly_errors('Something went wrong while saving your PDF. Please try again.')
 def save_annotations():
     """
-    Receive annotation data and optional page operations from the frontend,
-    apply page reordering/deletion/rotation using PyMuPDF, draw the annotations
-    permanently, and return the result as a downloadable file.
+    Build the finished PDF from the working file plus all staged edits
+    (see build_output_doc) and return it as a download.
 
-    Expected JSON body:
-    {
-      "filename": "uuid_original.pdf",
-      "annotations": {
-        "1": [
-          { "type": "highlight", "rects": [{x, y, w, h}], "color": "rgba(...)" },
-          { "type": "pen", "points": [{x, y}], "color": "#...", "width": 3 },
-          { "type": "textbox", "x": 100, "y": 200, "text": "...", "fontSize": 14, "color": "#..." },
-          { "type": "sticky", "x": 50, "y": 50, "text": "...", "fontSize": 12 },
-          { "type": "underline", "rects": [...], "color": "#..." },
-          { "type": "strikethrough", "rects": [...], "color": "#..." }
-        ],
-        "2": [ ... ]
-      },
-      "pageOrder": [1, 3, 2, 4],        // optional — 1-based original page nums in new display order
-      "pageRotations": { "2": 90 }       // optional — additional rotation per original page (0/90/180/270)
-    }
-
-    Page operations are applied BEFORE annotations are written:
-      1. doc.select() reorders and/or deletes pages (any page absent from pageOrder is removed)
-      2. set_rotation() applies per-page rotation
-      3. Annotation page numbers are remapped from original → new positions
-
-    Coordinates are in normalized PDF points (at scale=1.0, 1 pixel = 1 PDF point).
+    JSON body: filename, annotations, pageOrder, pageRotations, formValues,
+               displayName (for the download name), sourcePassword (protected files),
+               forPrint (true → returns an unprotected copy for the print dialog).
+    A protected file keeps its password when saved (unless forPrint).
     """
-    try:
-        import fitz  # PyMuPDF — install with: pip install pymupdf
-    except ImportError:
-        return jsonify({
-            'error': 'The save feature requires PyMuPDF. Please run: pip install pymupdf in your backend folder.'
-        }), 500
-
-    data = request.get_json()
-    if not data:
-        return jsonify({'error': 'No data received.'}), 400
-
-    filename = data.get('filename')
-    annotations = data.get('annotations', {})
-    # page_order: list of 1-based original page numbers in new display order.
-    # Any page absent from this list is deleted from the output PDF.
-    # Empty/missing means keep original order.
-    page_order    = data.get('pageOrder', [])
-    # page_rotations: { "origPageNum": additionalDegrees }.
-    # Uses original 1-based page numbers as string keys.
-    page_rotations = data.get('pageRotations', {})
-    # form_values: { "fieldName": value } — optional; supplied when the PDF has
-    # fillable AcroForm fields and the user has filled or changed any values.
-    # Written as LIVE (non-flattened) fields so they remain editable after re-open.
-    form_values = data.get('formValues', {})
-
-    if not filename:
-        return jsonify({'error': 'No filename provided.'}), 400
-
-    # Sanitize the filename to prevent path traversal
-    safe_filename = secure_filename(filename)
-    filepath = os.path.join(UPLOAD_FOLDER, safe_filename)
-
-    if not os.path.exists(filepath):
-        return jsonify({'error': 'The original file was not found. Please re-open it and try again.'}), 404
-
-    try:
-        doc = fitz.open(filepath)
-
-        # ── Step 1: Apply page reorder / deletion ──────────────────────────────
-        # Build a map from original 1-based page number → new 0-based index in the
-        # output PDF. This is used later to remap annotation page numbers.
-        if page_order and len(page_order) > 0:
-            # Convert 1-based page numbers to 0-based indices for PyMuPDF
-            page_indices = [int(p) - 1 for p in page_order]
-            # Build the remapping BEFORE calling select() (indices change after)
-            orig_to_new_idx = {int(orig_p): new_idx for new_idx, orig_p in enumerate(page_order)}
-            doc.select(page_indices)
-        else:
-            # No reordering requested — keep original order, build identity map
-            orig_to_new_idx = {i + 1: i for i in range(doc.page_count)}
-
-        # ── Step 2: Apply per-page rotations ───────────────────────────────────
-        # Rotation is applied AFTER select() so indices are already remapped.
-        for orig_str, rotation in page_rotations.items():
-            orig_pagenum = int(orig_str)
-            new_idx = orig_to_new_idx.get(orig_pagenum)
-            if new_idx is not None and 0 <= new_idx < doc.page_count:
-                # set_rotation() sets the page's absolute rotation in the PDF dictionary.
-                # We add the new rotation on top of any existing page rotation.
-                existing_rot = doc[new_idx].rotation
-                doc[new_idx].set_rotation((existing_rot + int(rotation)) % 360)
-
-        # ── Step 3: Write annotations (remapped to new page positions) ─────────
-        for page_str, page_annotations in annotations.items():
-            orig_pagenum = int(page_str)
-            # Look up the new 0-based index for this original page number.
-            # If the page was deleted (not in orig_to_new_idx), skip it.
-            new_idx = orig_to_new_idx.get(orig_pagenum)
-            if new_idx is None or new_idx < 0 or new_idx >= doc.page_count:
-                continue
-
-            page = doc[new_idx]
-
-            # ── All annotation types are now written as native PDF annotation objects.
-            # This replaces the previous flat-graphics approach (draw_rect / draw_line /
-            # insert_text / Shape). Native annotations are invisible to PDF.js's canvas
-            # renderer (which is suppressed via annotationMode: 0 on the frontend), are
-            # readable by any standards-compliant PDF viewer, and — crucially — are
-            # picked up by GET /api/annotations/<filename> for full round-trip editing.
-            for ann in page_annotations:
-                ann_type  = ann.get('type')
-                color_rgb = parse_color(ann.get('color', '#000000'))
-                opacity   = parse_fill_opacity(ann.get('color', ''))
-
-                # ── Highlight ──
-                # Native PDF Highlight annotation. Each KindPDF highlight becomes one
-                # annotation whose quads are the merged rects for that annotation object.
-                # Opacity is capped at 0.45 to match what KindPDF shows on screen.
-                if ann_type == 'highlight':
-                    rects = ann.get('rects', [])
-                    if rects:
-                        quads = [
-                            fitz.Rect(r['x'], r['y'], r['x'] + r['w'], r['y'] + r['h']).quad
-                            for r in rects
-                        ]
-                        hl = page.add_highlight_annot(quads)
-                        hl.set_colors(stroke=color_rgb)
-                        hl.set_opacity(min(opacity, 0.45))
-                        hl.update()
-
-                # ── Underline ──
-                # Native PDF Underline annotation. Quads are built from the word-level rects.
-                elif ann_type == 'underline':
-                    rects = ann.get('rects', [])
-                    if rects:
-                        quads = [
-                            fitz.Rect(r['x'], r['y'], r['x'] + r['w'], r['y'] + r['h']).quad
-                            for r in rects
-                        ]
-                        ul = page.add_underline_annot(quads)
-                        ul.set_colors(stroke=color_rgb)
-                        ul.update()
-
-                # ── Strikethrough ──
-                # Native PDF StrikeOut annotation.
-                elif ann_type == 'strikethrough':
-                    rects = ann.get('rects', [])
-                    if rects:
-                        quads = [
-                            fitz.Rect(r['x'], r['y'], r['x'] + r['w'], r['y'] + r['h']).quad
-                            for r in rects
-                        ]
-                        st = page.add_strikeout_annot(quads)
-                        st.set_colors(stroke=color_rgb)
-                        st.update()
-
-                # ── Pen / freehand drawing ──
-                # Native PDF Ink annotation. Each KindPDF pen stroke becomes one Ink annot
-                # with a single ink list. Stroke width is stored via set_border so it
-                # survives the round-trip (read back as annot.border['width']).
-                elif ann_type == 'pen':
-                    points    = ann.get('points', [])
-                    pen_width = ann.get('width', 2)
-                    if len(points) >= 2:
-                        # add_ink_annot requires plain (x, y) float tuples, not fitz.Point objects
-                        ink_list = [[(p['x'], p['y']) for p in points]]
-                        ink = page.add_ink_annot(ink_list)
-                        ink.set_colors(stroke=color_rgb)
-                        ink.set_border(width=pen_width)
-                        ink.update()
-
-                # ── Text box ──
-                # Native PDF FreeText annotation. The bounding rect is estimated from the
-                # text content and font size (same sizing heuristic as the frontend uses).
-                # Font size is stored in the annotation's subject field so it can be read
-                # back exactly on round-trip reload.
-                elif ann_type == 'textbox':
-                    x         = ann.get('x', 0)
-                    y         = ann.get('y', 0)
-                    text      = ann.get('text', '')
-                    font_size = ann.get('fontSize', 14)
-                    is_bold   = ann.get('isBold', False)
-                    fontname  = 'hebo' if is_bold else 'helv'
-                    if text:
-                        lines      = text.split('\n')
-                        max_chars  = max(len(l) for l in lines) if lines else 1
-                        char_width = font_size * 0.55
-                        box_w      = max(max_chars * char_width + 16, 80)
-                        box_h      = len(lines) * font_size * 1.4 + 10
-                        rect       = fitz.Rect(x, y, x + box_w, y + box_h)
-                        tb = page.add_freetext_annot(
-                            rect,
-                            text,
-                            fontsize=font_size,
-                            fontname=fontname,
-                            text_color=color_rgb,
-                            fill_color=None,   # transparent background
-                            rotate=0,
-                            align=0
-                        )
-                        # Store font size in subject so the round-trip loader can restore it.
-                        tb.set_info(subject=str(font_size))
-                        tb.update()
-
-                # ── Sticky note ──
-                # Saved as a native PDF "Text" annotation (the standard sticky-note object).
-                # In any PDF reader (Acrobat, Preview, etc.) this appears as a clickable icon
-                # that opens into an editable popup — not a flat drawn graphic.
-                # This also enables round-trip loading: the GET /api/annotations endpoint
-                # reads these back as editable KindPDF sticky notes on re-open.
-                elif ann_type == 'sticky':
-                    x    = ann.get('x', 0)
-                    y    = ann.get('y', 0)
-                    text = ann.get('text', '')
-                    if text:
-                        sticky_annot = page.add_text_annot(
-                            fitz.Point(x, y),
-                            text,
-                            icon='Note'
-                        )
-                        # Amber/yellow colour to match KindPDF's on-screen style.
-                        # update() is required after set_colors — without it PyMuPDF does not
-                        # write the changed appearance stream back to the annotation object,
-                        # which causes the icon to be invisible in thumbnails and PDF viewers.
-                        sticky_annot.set_colors(stroke=(0.99, 0.85, 0.20))
-                        sticky_annot.update()
-
-                elif ann_type == 'signature':
-                    # Signatures are saved as embedded images in the PDF.
-                    # The dataUrl is a PNG/JPEG base64 string from the canvas (draw mode)
-                    # or a typed/uploaded image. We decode and use page.insert_image() to
-                    # place it at the annotation's bounding rect.
-                    import base64
-                    x        = ann.get('x', 0)
-                    y        = ann.get('y', 0)
-                    width    = ann.get('width', 200)
-                    height   = ann.get('height', 80)
-                    data_url = ann.get('dataUrl', '')
-                    if data_url and ',' in data_url:
-                        # Strip the "data:image/png;base64," prefix
-                        image_bytes = base64.b64decode(data_url.split(',', 1)[1])
-                        rect = fitz.Rect(x, y, x + width, y + height)
-                        # keep_proportion=False fills the rect exactly as positioned by the user
-                        page.insert_image(rect, stream=image_bytes, keep_proportion=False)
-
-        # ── Step 4: Write form field values (if any) ───────────────────────────
-        # Applies only when the PDF has AcroForm widgets and the user filled some in.
-        # Values are written as LIVE interactive fields — NOT flattened — so the
-        # fields remain editable when the saved PDF is re-opened in KindPDF or any
-        # other viewer. The /api/form-fields endpoint reads current values on next
-        # open, so the round-trip just works automatically.
-        #
-        # set_widget_value() handles the crash that occurs with calculated fields:
-        # widget.update() throws "cannot create array without a document" on those
-        # fields, so we fall back to writing /V via doc.xref_set_key() instead.
-        if form_values:
-            for page in doc:
-                for widget in page.widgets():
-                    field_name = widget.field_name or ''
-                    if field_name not in form_values:
-                        continue
-                    set_widget_value(doc, widget, form_values[field_name])
-
-        # Save annotated PDF to a new file
-        output_filename = f'annotated_{safe_filename}'
-        output_path = os.path.join(UPLOAD_FOLDER, output_filename)
-        doc.save(output_path, garbage=4, deflate=True)
-        doc.close()
-
-        return send_from_directory(
-            UPLOAD_FOLDER,
-            output_filename,
-            as_attachment=True,
-            download_name=f'annotated_{filename}'
-        )
-
-    except Exception as e:
-        print(f'Error saving annotations: {e}')
-        return jsonify({'error': f'Something went wrong while saving: {str(e)}'}), 500
+    data = _json_body()
+    doc, _, password = build_output_doc(data)
+    for_print = bool(data.get('forPrint'))
+    return pdf_download(doc, _name_with_suffix(data.get('displayName'), '_edited'),
+                        keep_password='' if for_print else password,
+                        as_attachment=not for_print)
 
 
 @app.route('/api/extract-pages', methods=['POST'])
+@friendly_errors('Something went wrong while saving those pages. Please try again.')
 def extract_pages():
     """
-    Extract a subset of pages from a PDF and return them as a new downloadable PDF.
-
-    Expected JSON body:
-    {
-      "filename": "uuid_original.pdf",
-      "pageNums": [1, 3, 5]           // 1-based original page numbers to keep
-    }
-
-    Uses PyMuPDF doc.select() to keep only the requested pages, then returns the
-    result as a download. The original file is not modified.
+    Save selected pages as a new PDF, including the user's edits (B-03).
+    JSON body: the Save fields above + pageNums (original 1-based page numbers).
+    Pages come out in the order they appear on screen, not the order clicked.
     """
-    try:
-        import fitz
-    except ImportError:
-        return jsonify({'error': 'PyMuPDF is required for page extraction.'}), 500
-
-    data = request.get_json()
-    if not data:
-        return jsonify({'error': 'No data received.'}), 400
-
-    filename  = data.get('filename')
-    page_nums = data.get('pageNums', [])
-
-    if not filename:
-        return jsonify({'error': 'No filename provided.'}), 400
+    data = _json_body()
+    page_nums = data.get('pageNums') or []
     if not page_nums:
-        return jsonify({'error': 'Please select at least one page to extract.'}), 400
-
-    safe_filename = secure_filename(filename)
-    filepath = os.path.join(UPLOAD_FOLDER, safe_filename)
-
-    if not os.path.exists(filepath):
-        return jsonify({'error': 'The original file was not found. Please re-open it and try again.'}), 404
-
-    try:
-        doc = fitz.open(filepath)
-
-        # Convert 1-based page numbers to 0-based indices, filtering out-of-range values
-        valid_indices = [int(p) - 1 for p in page_nums if 1 <= int(p) <= doc.page_count]
-        if not valid_indices:
-            return jsonify({'error': 'None of the selected pages exist in this document.'}), 400
-
-        doc.select(valid_indices)
-
-        output_filename = f'extracted_{uuid.uuid4().hex}_{safe_filename}'
-        output_path = os.path.join(UPLOAD_FOLDER, output_filename)
-        doc.save(output_path, garbage=4, deflate=True)
+        raise UserFacingError('Please select at least one page.', 400)
+    doc, orig_to_new_idx, password = build_output_doc(data)
+    indices = sorted({orig_to_new_idx[int(p)] for p in page_nums if int(p) in orig_to_new_idx})
+    if not indices:
         doc.close()
-
-        return send_from_directory(
-            UPLOAD_FOLDER,
-            output_filename,
-            as_attachment=True,
-            download_name='extracted_pages.pdf'
-        )
-
-    except Exception as e:
-        print(f'Error extracting pages: {e}')
-        return jsonify({'error': f'Something went wrong while extracting pages: {str(e)}'}), 500
+        raise UserFacingError('None of the selected pages are in this document any more.', 400)
+    doc.select(indices)
+    return pdf_download(doc, _name_with_suffix(data.get('displayName'), '_pages'), keep_password=password)
 
 
 @app.route('/api/merge-pdf', methods=['POST'])
+@friendly_errors('Something went wrong while adding the other PDF. Please try again.')
 def merge_pdf():
     """
-    Merge a second PDF into the current working PDF at a specified position,
-    save the result as a new temporary file, and return the new filename.
+    Insert a second PDF into the current document and return the new working file.
+    The current document's staged edits are applied FIRST (F-05), so nothing the
+    user did is lost; annotations come back as editable objects when the viewer
+    reloads the merged file.
 
-    The frontend reloads the viewer with the new filename after a successful merge.
-    The original file is not modified.
-
-    Expected JSON body:
-    {
-      "baseFilename":   "uuid_base.pdf",      // the current working PDF
-      "mergeFilename":  "uuid_second.pdf",    // previously uploaded second PDF
-      "insertAfterPage": 2                    // 1-based page after which to insert (0 = prepend, -1 = append)
-    }
-
-    Returns:
-    {
-      "success": true,
-      "filename": "merged_uuid_base.pdf",   // new working filename
-      "numPages": 12                         // new total page count
-    }
-
-    PyMuPDF insert_pdf() semantics:
-      start_at = 0          → insert before page 0 (at the very beginning)
-      start_at = N          → insert before page N (0-based) = after 1-based page N
-      start_at = -1         → append at the end
+    JSON body: baseFilename, mergeFilename, insertAfterPage (page number as shown
+    on screen; 0 = at the start, -1 = at the end), plus the Save fields above.
+    Returns { success, filename, numPages }.
     """
+    data = _json_body()
+    if not data.get('mergeFilename'):
+        raise UserFacingError('Please choose the PDF you want to add.', 400)
+    merge_path = _stored_path(data.get('mergeFilename'),
+                              'The PDF you are adding was not found. Please choose it again.')
+
+    base_doc, _, password = build_output_doc(data, filename_key='baseFilename')
     try:
-        import fitz
-    except ImportError:
-        return jsonify({'error': 'PyMuPDF is required for PDF merging.'}), 500
-
-    data = request.get_json()
-    if not data:
-        return jsonify({'error': 'No data received.'}), 400
-
-    base_filename  = data.get('baseFilename')
-    merge_filename = data.get('mergeFilename')
-    insert_after   = data.get('insertAfterPage', -1)  # default: append at end
-
-    if not base_filename or not merge_filename:
-        return jsonify({'error': 'Both a base file and a file to merge are required.'}), 400
-
-    base_safe  = secure_filename(base_filename)
-    merge_safe = secure_filename(merge_filename)
-    base_path  = os.path.join(UPLOAD_FOLDER, base_safe)
-    merge_path = os.path.join(UPLOAD_FOLDER, merge_safe)
-
-    if not os.path.exists(base_path):
-        return jsonify({'error': 'The base file was not found. Please re-open it and try again.'}), 404
-    if not os.path.exists(merge_path):
-        return jsonify({'error': 'The file to merge was not found. Please upload it again.'}), 404
-
-    try:
-        base_doc  = fitz.open(base_path)
-        merge_doc = fitz.open(merge_path)
-
-        # Determine insertion position:
-        #   insert_after = 0  → prepend (start_at=0)
-        #   insert_after = N  → after 1-based page N (start_at=N, which is before 0-based page N)
-        #   insert_after = -1 → append (start_at=-1)
-        start_at = int(insert_after)  # -1 or 0 stays as-is; positive N maps directly
-
-        base_doc.insert_pdf(merge_doc, start_at=start_at)
-        merge_doc.close()
-
-        output_filename = f'merged_{uuid.uuid4().hex}_{base_safe}'
-        output_path = os.path.join(UPLOAD_FOLDER, output_filename)
-        base_doc.save(output_path, garbage=4, deflate=True)
-        num_pages = base_doc.page_count
+        merge_doc = open_pdf(merge_path, '', wrong_password_message=(
+            'The PDF you are adding is password-protected. Open it in KindPDF, remove its '
+            'password (Lock PDF → Remove Password), then try again.'))
+    except UserFacingError:
         base_doc.close()
+        raise
 
-        return jsonify({
-            'success':  True,
-            'filename': output_filename,
-            'numPages': num_pages
-        })
+    insert_after = int(data.get('insertAfterPage', -1))
+    start_at = -1 if insert_after < 0 else min(insert_after, base_doc.page_count)
+    base_doc.insert_pdf(merge_doc, start_at=start_at)
+    merge_doc.close()
 
-    except Exception as e:
-        print(f'Error merging PDFs: {e}')
-        return jsonify({'error': f'Something went wrong while merging the files: {str(e)}'}), 500
+    output_filename = stored_name_for(clean_display_name(data.get('displayName')))
+    kwargs = dict(garbage=4, deflate=True)
+    if password:   # keep the document's protection on the new working copy
+        kwargs.update(encryption=fitz.PDF_ENCRYPT_AES_256, user_pw=password, owner_pw=password)
+    base_doc.save(os.path.join(UPLOAD_FOLDER, output_filename), **kwargs)
+    num_pages = base_doc.page_count
+    base_doc.close()
+    return jsonify({'success': True, 'filename': output_filename, 'numPages': num_pages})
 
 
 @app.route('/api/form-fields/<filename>')
@@ -1106,11 +1046,6 @@ def get_form_fields(filename):
     Push-button (Button) and Signature widgets are skipped — they are not
     user-fillable text/choice fields.
     """
-    try:
-        import fitz
-    except ImportError:
-        return jsonify({'error': 'PyMuPDF is required for form reading.'}), 500
-
     safe_filename = secure_filename(filename)
     filepath = os.path.join(UPLOAD_FOLDER, safe_filename)
 
@@ -1118,7 +1053,7 @@ def get_form_fields(filename):
         return jsonify({'error': 'File not found. Please re-open it and try again.'}), 404
 
     try:
-        doc = fitz.open(filepath)
+        doc = open_pdf(filepath, source_password())
 
         # ── XFA detection ───────────────────────────────────────────────────
         # Scan every xref object for the string "/XFA" rather than walking
@@ -1310,14 +1245,17 @@ def get_form_fields(filename):
         # the ButtonOverlay (HTML buttons rendered over the PDF canvas).
         return jsonify({'fields': fields, 'buttons': buttons})
 
-    except Exception as e:
-        print(f'KindPDF: error reading form fields from {safe_filename}: {e}')
-        return jsonify({'error': f'Could not read form fields: {str(e)}'}), 500
+    except Exception:
+        # The PDF still opens without form mode — never show raw error text.
+        app.logger.warning('KindPDF: could not read form fields from %s', safe_filename, exc_info=True)
+        return jsonify({'fields': [], 'buttons': []})
 
 
 @app.route('/api/save-form', methods=['POST'])
 def save_form():
     """
+    NOTE: no longer called by the frontend (Save includes formValues). Kept for API compatibility.
+
     Write filled form-field values into a PDF and return a downloadable copy.
 
     Accepts JSON body:
@@ -1340,11 +1278,6 @@ def save_form():
     The ORIGINAL file is never modified. The filled copy is saved to a new
     UUID filename and returned as a browser download: "filled_form.pdf".
     """
-    try:
-        import fitz
-    except ImportError:
-        return jsonify({'error': 'PyMuPDF is required for saving forms.'}), 500
-
     data = request.get_json()
     if not data:
         return jsonify({'error': 'No data received.'}), 400
@@ -1362,7 +1295,7 @@ def save_form():
         return jsonify({'error': 'The original file was not found. Please re-open it and try again.'}), 404
 
     try:
-        doc = fitz.open(filepath)
+        doc = open_pdf(filepath, source_password(data))
 
         # Build {field_name: new_value} for O(1) lookup
         field_values = {
@@ -1398,164 +1331,54 @@ def save_form():
             download_name='filled_form.pdf'
         )
 
-    except Exception as e:
-        print(f'KindPDF: error saving form {safe_filename}: {e}')
-        return jsonify({'error': f'Something went wrong while saving the form: {str(e)}'}), 500
+    except UserFacingError:
+        raise
+    except Exception:
+        app.logger.exception('KindPDF: error saving form %s', safe_filename)
+        return jsonify({'error': 'Something went wrong while saving the form. Please try again.'}), 500
 
 
 @app.route('/api/protect-pdf', methods=['POST'])
+@friendly_errors('Something went wrong while locking the file. Please try again.')
 def protect_pdf():
     """
-    Add AES-256 password protection to a PDF and return the protected file as a download.
-
-    The same password is used for both the user password (required to open the file)
-    and the owner password (required to change permissions). This is the simplest and
-    most common use case — the user just wants to lock the file with a password.
-
-    Expected JSON body:
-    {
-      "filename": "uuid_original.pdf",
-      "password": "mysecretpassword"
-    }
-
-    Returns the protected PDF as a file download.
+    Download a password-protected (AES-256) copy that INCLUDES the user's edits (F-04).
+    JSON body: the Save fields + password (the new password).
+    If the file is already protected, sourcePassword unlocks it first and the
+    new password replaces the old one.
     """
-    try:
-        import fitz
-    except ImportError:
-        return jsonify({'error': 'PyMuPDF is required for password protection.'}), 500
-
-    data = request.get_json()
-    if not data:
-        return jsonify({'error': 'No data received.'}), 400
-
-    filename = data.get('filename')
-    password = data.get('password', '')
-
-    if not filename:
-        return jsonify({'error': 'No filename provided.'}), 400
-    if not password:
-        return jsonify({'error': 'Please enter a password before protecting the file.'}), 400
-
-    safe_filename = secure_filename(filename)
-    filepath = os.path.join(UPLOAD_FOLDER, safe_filename)
-
-    if not os.path.exists(filepath):
-        return jsonify({'error': 'The original file was not found. Please re-open it and try again.'}), 404
-
-    try:
-        doc = fitz.open(filepath)
-
-        # If the file is already encrypted, we need to authenticate first so PyMuPDF
-        # can read and re-save it. If authentication fails, the file cannot be re-protected.
-        if doc.is_encrypted:
-            if doc.authenticate(password) == 0:
-                doc.close()
-                return jsonify({
-                    'error': 'This file is already password-protected. '
-                             'Please unlock it first before adding a new password.'
-                }), 400
-
-        output_filename = f'protected_{uuid.uuid4().hex}_{safe_filename}'
-        output_path = os.path.join(UPLOAD_FOLDER, output_filename)
-
-        # Save with AES-256 encryption.
-        # user_pw  — password required to open and read the file.
-        # owner_pw — password required to change permissions / print / copy.
-        # Using the same value for both keeps things simple for the user.
-        doc.save(
-            output_path,
-            encryption=fitz.PDF_ENCRYPT_AES_256,
-            user_pw=password,
-            owner_pw=password,
-            garbage=4,
-            deflate=True,
-        )
-        doc.close()
-
-        return send_from_directory(
-            UPLOAD_FOLDER,
-            output_filename,
-            as_attachment=True,
-            download_name='protected.pdf'
-        )
-
-    except Exception as e:
-        print(f'Error protecting PDF: {e}')
-        return jsonify({'error': f'Something went wrong while protecting the file: {str(e)}'}), 500
+    data = _json_body()
+    new_password = data.get('password', '')
+    if not new_password:
+        raise UserFacingError('Please enter a password before locking the file.', 400)
+    doc, _, _ = build_output_doc(data)
+    return pdf_download(doc, _name_with_suffix(data.get('displayName'), '_locked'),
+                        keep_password=new_password)
 
 
 @app.route('/api/unlock-pdf', methods=['POST'])
+@friendly_errors('Something went wrong while removing the password. Please try again.')
 def unlock_pdf():
     """
-    Remove password protection from a PDF and return the unlocked file as a download.
-
-    If the supplied password is wrong, returns a 401 with a plain-English error message
-    instead of a download. The original file is never modified.
-
-    Expected JSON body:
-    {
-      "filename": "uuid_original.pdf",
-      "password": "mysecretpassword"
-    }
-
-    Returns the unlocked PDF as a file download, or:
-    { "error": "That password is incorrect — please try again." } on failure.
+    Download a copy WITHOUT password protection that includes the user's edits.
+    JSON body: the Save fields + password (the file's current password).
     """
-    try:
-        import fitz
-    except ImportError:
-        return jsonify({'error': 'PyMuPDF is required for unlocking PDFs.'}), 500
-
-    data = request.get_json()
-    if not data:
-        return jsonify({'error': 'No data received.'}), 400
-
-    filename = data.get('filename')
+    data = _json_body()
     password = data.get('password', '')
-
-    if not filename:
-        return jsonify({'error': 'No filename provided.'}), 400
     if not password:
-        return jsonify({'error': 'Please enter the current password for this file.'}), 400
+        raise UserFacingError('Please enter the current password for this file.', 400)
 
-    safe_filename = secure_filename(filename)
-    filepath = os.path.join(UPLOAD_FOLDER, safe_filename)
+    probe = fitz.open(_stored_path(data.get('filename')))
+    protected = probe.is_encrypted or _was_encrypted(probe)
+    probe.close()
+    if not protected:
+        raise UserFacingError('This file does not have a password — there is nothing to remove.', 400)
 
-    if not os.path.exists(filepath):
-        return jsonify({'error': 'The original file was not found. Please re-open it and try again.'}), 404
-
-    try:
-        doc = fitz.open(filepath)
-
-        if not doc.is_encrypted:
-            doc.close()
-            return jsonify({'error': 'This file does not have a password — there is nothing to remove.'}), 400
-
-        # authenticate() returns 0 if the password is wrong.
-        # Returns 1 if correct as user password, 2 as owner password, 4 as both.
-        auth_result = doc.authenticate(password)
-        if auth_result == 0:
-            doc.close()
-            return jsonify({'error': 'That password is incorrect — please try again.'}), 401
-
-        # Save without any encryption to produce a clean, unlocked copy.
-        # PyMuPDF defaults to no encryption when the encryption parameter is omitted.
-        output_filename = f'unlocked_{uuid.uuid4().hex}_{safe_filename}'
-        output_path = os.path.join(UPLOAD_FOLDER, output_filename)
-        doc.save(output_path, encryption=fitz.PDF_ENCRYPT_NONE, garbage=4, deflate=True)
-        doc.close()
-
-        return send_from_directory(
-            UPLOAD_FOLDER,
-            output_filename,
-            as_attachment=True,
-            download_name='unlocked.pdf'
-        )
-
-    except Exception as e:
-        print(f'Error unlocking PDF: {e}')
-        return jsonify({'error': f'Something went wrong while unlocking the file: {str(e)}'}), 500
+    path = _stored_path(data.get('filename'))
+    doc = open_pdf(path, password, wrong_password_message='That password is incorrect — please try again.')
+    doc.close()
+    doc, _, _ = build_output_doc(dict(data, sourcePassword=password))
+    return pdf_download(doc, _name_with_suffix(data.get('displayName'), '_unlocked'), keep_password='')
 
 
 # ============================================================
@@ -1632,8 +1455,12 @@ def rename_file(file_id):
 @login_required
 def save_file_version(file_id):
     """
-    Overwrite a stored file with a new version (multipart form field "file").
-    Updates file_size and updated_at. NOTE: not yet called by the frontend.
+    Save a new version of a My Files document (multipart form field "file") — F-13.
+
+    The new version is written under a NEW stored name and the library record is
+    pointed at it. The previous file is left in place because the viewer may
+    still be working from it (re-applying annotations to an already-annotated
+    file would duplicate them). Old versions are cleaned up later (review B-04).
     """
     user_file, err = _get_own_file(file_id)
     if err:
@@ -1642,15 +1469,17 @@ def save_file_version(file_id):
     if upload is None or upload.filename == '':
         return jsonify({'error': 'No file was sent. Please try saving again.'}), 400
     try:
-        path = os.path.join(UPLOAD_FOLDER, secure_filename(user_file.stored_filename))
+        new_stored = stored_name_for(user_file.original_filename)
+        path = os.path.join(UPLOAD_FOLDER, new_stored)
         upload.save(path)
+        user_file.stored_filename = new_stored
         user_file.file_size = os.path.getsize(path)
         user_file.updated_at = _utcnow()
         db.session.commit()
         return jsonify(user_file.to_dict())
-    except Exception as e:
+    except Exception:
         db.session.rollback()
-        print(f'KindPDF: error saving new version of file {file_id}: {e}')
+        app.logger.exception('KindPDF: error saving new version of file %s', file_id)
         return jsonify({'error': 'Could not save the file. Please try again.'}), 500
 
 
@@ -1677,7 +1506,9 @@ def claim_file():
     if existing:
         return jsonify(existing.to_dict()), 200
 
-    display_name = _UUID_PREFIX_RE.sub('', stored) or stored
+    # Prefer the real name the frontend knows (keeps accents / non-English letters);
+    # otherwise recover it from the stored name by removing the "{uuid}_" prefix.
+    display_name = clean_display_name(data.get('displayName') or _UUID_PREFIX_RE.sub('', stored) or stored)
     user_file = UserFile(
         user_id=current_user.id,
         original_filename=display_name[:255],
@@ -1763,4 +1594,6 @@ def auth_apple():
 
 if __name__ == '__main__':
     print("KindPDF backend starting on http://localhost:5000")
-    app.run(debug=True, port=5000)
+    # Debug mode (auto-reload + interactive debugger) only when asked for (B-12):
+    #   PowerShell:  $env:KINDPDF_DEBUG = "1"; python app.py
+    app.run(debug=os.environ.get('KINDPDF_DEBUG') == '1', port=5000)

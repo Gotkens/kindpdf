@@ -181,6 +181,7 @@ export default function TextBoxOverlay({
   const color         = ann.color || '#1a1a1a';
   const fontWeight    = ann.isBold ? 'bold' : 'normal';
   const textDecoration = ann.isUnderline ? 'underline' : 'none';
+  const fontStyle      = ann.isItalic ? 'italic' : 'normal';   // F-23
 
   // Size the textarea generously based on current text
   const lines       = (editText || ' ').split('\n');
@@ -216,6 +217,7 @@ export default function TextBoxOverlay({
               fontFamily: cssFontFamily,
               fontWeight,
               textDecoration,
+              fontStyle,
               color,
               minWidth: textareaW,
               minHeight: textareaH,
@@ -275,6 +277,7 @@ export default function TextBoxOverlay({
               fontFamily: cssFontFamily,
               fontWeight,
               textDecoration,
+              fontStyle,
               color,
               lineHeight: 1.4,
               margin: 0,

@@ -10,6 +10,38 @@
 
 ---
 
+## ✅ Progress update — Dec 2, 2026 (afternoon): Sessions 1–4 are DONE
+
+Fixed and tested (33 automated backend checks + 24 automated browser checks, all passing):
+
+| Session | IDs fixed |
+|---|---|
+| 1 | F-01, F-02, F-14 |
+| 2 | Shared `build_output_doc()` pipeline, F-03, F-04, F-05, B-03, B-01 |
+| 3 | F-11, F-12, B-02, B-07, B-12, B-13 |
+| 4 | F-22, F-23, F-06, F-07, F-08, F-15, F-13 |
+| Extra | **F-24** (Cross Out line too high, added at your request), **F-25** (text box font controls vanished right after placing a box, found while testing Italic) |
+
+**Also done along the way:**
+- **B-08:** text box style (font, size, bold, italic, underline) now survives save and reopen.
+- **F-19:** the second PDF used by "Insert Another PDF" no longer appears as its own My Files entry.
+- **F-20:** signing out closes My Files.
+- **Part of B-04:** Save, Print, Lock, Unlock and Extract are built in memory, so no temp files are left in `uploads/`. Uploads are limited to 50 MB, with a friendly message.
+
+**Behaviour changes to know about:**
+- **Debug mode is now off by default (B-12).** For auto-reload while developing, start the backend with `$env:KINDPDF_DEBUG = "1"; python app.py`.
+- **Saving keeps protection.** Saving a password-protected file keeps its password; Print uses an unlocked copy.
+- **Merge keeps the user's work (F-05).** Notes, highlights, drawings and form values come back editable. Signatures become part of the page and can no longer be moved after a merge.
+- **"Save to My Files" (F-13) stores each save as a new file** and keeps the old one on disk. Cleaning up old versions is part of B-04.
+
+**F-24 detail:** the line used to sit at 55 % of the text box height from the top (along the tops of lower-case letters). It now sits at 72 %. In testing, the measured line ran at 58 % of the lower-case letter height, below your 2/3 limit. The same position is used on screen and in saved PDFs. Saved files mark their strike-throughs so reopening restores the full selection box.
+
+**F-25 detail:** the click that placed a text box also "clicked the page", which deselected the new box and hid the Font / B / I / U controls until you clicked the box again. Fixed.
+
+**Next up:** Session 5–6 (F-09 performance, F-10 touch support).
+
+---
+
 ## 0. Executive summary
 
 | Area | Status |
@@ -264,7 +296,12 @@ I rebuilt the April frontend today with the same steps as the Dockerfile (`npm c
   3. Create the cursor canvas only while the eraser is active.
   4. Debounce zoom re-rendering by about 150 ms, using CSS `transform: scale()` in the meantime.
   5. Load sidebar thumbnails lazily.
-- **Test:** open a 300-page PDF on a tablet → memory stays reasonable and scrolling is smooth.
+- **Search must keep working (requirement for this fix).** Search does **not** depend on drawn pages: `runSearch` (~1033) reads each page's text with `page.getTextContent()`, which comes from the PDF data, not the canvases. So it still finds and counts matches on every page, including ones that aren't drawn. What changes is drawing the yellow and orange highlights, because a page's highlight overlay only exists while that page is drawn. So:
+  1. Keep matches stored per page in normalized coordinates (same change as F-08).
+  2. Draw a page's highlights at the end of `renderPage`, so they appear as soon as the page scrolls into view.
+  3. "Next match" should scroll to the page first; the highlight then draws itself.
+  Text selection for the Highlight, Underline and Cross Out tools is unaffected, because you can only select on pages you can see.
+- **Test:** open a 300-page PDF on a tablet → memory stays reasonable and scrolling is smooth. Then search for a word that appears on page 1 and page 250 → the counter shows all matches, and clicking next until page 250 scrolls there with the match highlighted in orange.
 
 **F-10 · Touch devices: most tools don't work**
 - **Where:** annotation canvas, pan, Sticky/TextBox/Signature overlays (all `onMouseDown/Move/Up`), and the Sidebar's HTML5 drag-and-drop.
@@ -286,6 +323,35 @@ I rebuilt the April frontend today with the same steps as the Dockerfile (`npm c
 - **Where:** `/api/files/<id>/save` exists, but **no frontend code calls it.**
 - **What happens:** signed-in users edit a file from My Files and save, but the library still has the old version.
 - **Fix:** when the open file came from My Files (pass `fileId` into the viewer), show a second button, "Save to My Files" (icon + label). It POSTs the saved blob to `/api/files/<id>/save`. Keep "Save As PDF" for downloads.
+
+**F-22 · Sign In is only possible once a document is open** *(added Dec 2, at your request)*
+- **Where:** `App.js` ~247 renders `<HomeScreen onPdfLoaded currentUser onMyFilesClick />` with no sign-in props. The Sign In / Sign Out controls only exist in `Toolbar.js`, which only appears inside the PDF viewer.
+- **What happens:** a new visitor can't create an account or open My Files from the home screen. They first have to open a PDF they don't care about.
+- **Fix:**
+  1. Pass `onSignInClick`, `onSignOutClick` and `onMyFilesClick` to `HomeScreen`, using the same handlers App already gives PDFViewer.
+  2. Add a small top bar to the home screen that matches the viewer toolbar.
+     - **Signed out:** a **Sign In** button (person icon + "Sign In" label, tooltip "Sign in or create a free account to save your files").
+     - **Signed in:** the blue initials circle, the display name, **My Files** and **Sign Out** (icon + label each).
+  3. Reuse the same button markup as `Toolbar.js`. Better still, move the auth controls into a shared `AccountControls.js` component used by both screens, so they never drift apart.
+  4. Keep the existing "Or open a file from My Files" link under the drop zone.
+- **Test:** open http://localhost:3000 with no file. Click **Sign In** → create an account → the green banner shows, and the top bar shows your name and **My Files**. Refresh → still signed in. Click **Sign Out** → the Sign In button returns.
+
+**F-23 · Add Text needs an Italic option** *(added Dec 2, at your request)*
+- **Where:** today only Bold and Underline exist.
+  - `PDFViewer.js`: state at ~516–521, ref sync at ~578–579, new-box creation at ~1586, select-box sync at ~1846, handlers at ~1902–1913, props at ~2186
+  - `AnnotationToolbar.js`: buttons at ~348–365
+  - `TextBoxOverlay.js`: styling at ~182
+  - `app.py`: textbox save at ~836
+- **Fix (follow the existing Bold pattern exactly):**
+  1. **PDFViewer.js:** add `isItalic` state and `isItalicRef`. Include `isItalic` when creating a text box, and sync it when a box is selected. Add `handleItalicChange`, which updates the selected box with `updateAnnotation(..., { isItalic })`. Pass `isItalic` and `onItalicChange` to AnnotationToolbar.
+  2. **AnnotationToolbar.js:** add an **Italic** toggle between Bold and Underline. Use a slanted *I* icon with the label "Italic", tooltip "Make the text slanted." and `aria-pressed`. Keep the same styling as Bold.
+  3. **TextBoxOverlay.js:** `fontStyle: ann.isItalic ? 'italic' : 'normal'`.
+  4. **app.py** (when saving into the PDF): choose the font from both flags.
+     - Helvetica family: `helv` (regular), `hebo` (bold), `heit` (italic), `hebi` (bold italic)
+     - Times family: `tiro`, `tibo`, `tiit`, `tibi`
+     - Courier family: `cour`, `cobo`, `coit`, `cobi`
+  5. **Round-trip:** store `isItalic` with the other style settings (see B-08) so it survives save and reopen.
+- **Test:** Add Text → type → click **Italic** → the text slants. Combine with Bold. **Save As PDF**, open the saved file in another PDF reader → it's italic. Reopen it in KindPDF → still italic and editable (after B-08).
 
 **B-02 · Raw exception text and stack traces are sent to the browser**
 - **Where:** upload (~434) returns `'trace': traceback.format_exc()`. Every other route returns `f'...{str(e)}'`.
@@ -321,7 +387,7 @@ I rebuilt the April frontend today with the same steps as the Dockerfile (`npm c
 **B-08 · Text box styling is lost when saved and reopened**
 - **Where:** save-annotations, textbox branch
 - **What happens:** `fontFamily` and `isUnderline` are ignored, and bold is mapped to Helvetica-Bold only. On re-open, bold, underline and font family are lost.
-- **Fix:** store `{fontFamily,isBold,isUnderline,fontSize}` as JSON in the annotation's `subject` (or `/NM`) and read it back in `get_annotations`. Map families to Base14 fonts where possible.
+- **Fix:** store `{fontFamily,isBold,isItalic,isUnderline,fontSize}` as JSON in the annotation's `subject` (or `/NM`) and read it back in `get_annotations`. Map families to Base14 fonts where possible.
 
 **B-09 · Annotations on rotated pages land in the wrong place** (already known)
 - **Fix:** frontend coordinates are in *rotated* view space, while PyMuPDF uses unrotated page space. Convert each point with `fitz.Point(x, y) * page.derotation_matrix` before writing, and apply `page.rotation_matrix` when reading back.
@@ -372,16 +438,36 @@ I rebuilt the April frontend today with the same steps as the Dockerfile (`npm c
 
 ---
 
+## 6b. Feature request: "Edit Text" (change the PDF's own words) — when to build it
+
+**Recommendation: later, not now.** It's realistic for KindPDF, but it's the hardest feature on the roadmap and it touches the same code the P1 fixes and the refactor change. The plan is already written in CLAUDE.md under "PDF Text Block Editing". Build it **after sessions 1–7 below** (data-loss fixes, a single output pipeline, performance and touch support, and splitting PDFViewer.js into smaller files). Then do it as its own 2–3 sessions.
+
+Why wait:
+1. **PDFViewer.js is 2,800 lines.** Adding a new editing layer before the refactor (F-21) makes every later fix riskier.
+2. **Edit Text needs the single output pipeline** (F-03, F-04, F-05, B-03). Otherwise edited text would again be missing from Print, Lock and Extract.
+3. **Results are limited by the PDF format.** Most PDFs embed only the letters they use, in their own fonts. KindPDF can only rewrite text in the 12 standard fonts (Helvetica, Times, Courier and their bold and italic versions), so edited lines often won't match the surrounding text exactly. Scanned pages can't be edited at all without OCR (Phase 2 task list). For the "Grandma Test", that needs a very clear explanation in the UI.
+4. **It has to work on touch screens** (F-10) and with virtualized pages (F-09). Building it after those avoids doing it twice.
+
+**Suggested scope for version 1:**
+- one text block at a time
+- only text-based pages
+- a side panel with a plain text box and **Save change** / **Cancel** buttons
+- the original block is covered and rewritten in the closest standard font
+- an **Undo** entry for each edit
+- the warning "Works best on simple documents. Complex layouts may not edit perfectly."
+- scanned areas show a "can't edit" cursor and a tooltip
+
 ## 7. Suggested order of work
 
 | Session | IDs | Why |
 |---|---|---|
-| 0 (you, 15 min) | §1.4 steps, then push to GitHub | Get back to a safe, working baseline |
-| 1 | F-02, F-01, F-14 | Stop data loss |
-| 2 | Backend `build_output_doc` helper, F-03, F-04, F-05, B-03, B-01 | All outputs include the user's edits |
-| 3 | F-11, F-12, B-02, B-07, B-12, B-13 | Plain-English errors everywhere; quick fixes |
-| 4 | F-06, F-07, F-08, F-15, F-13 | Usability bugs, Save to My Files |
+| 0 ✅ | §1.4 steps, then push to GitHub | Get back to a safe, working baseline |
+| 1 ✅ | F-02, F-01, F-14 | Stop data loss |
+| 2 ✅ | Backend `build_output_doc` helper, F-03, F-04, F-05, B-03, B-01 | All outputs include the user's edits |
+| 3 ✅ | F-11, F-12, B-02, B-07, B-12, B-13 | Plain-English errors everywhere; quick fixes |
+| 4 ✅ | F-22, F-23, F-06, F-07, F-08, F-15, F-13 (+ F-24, F-25) | Sign in from the home screen, Italic, usability bugs, Save to My Files |
 | 5–6 | F-09, F-10 | Performance and touch support (biggest jobs) |
 | 7 | F-21, B-16, D-05 | Refactor plus tests, so future work is safer |
 | 8 | §2 checklist | Rebuild the `.exe` properly |
+| 9–11 | §6b Edit Text | New feature, built once the code is split up and the output pipeline exists |
 | Before launch | B-04, B-05, B-06, B-14, D-01, D-02, D-03, D-04, F-16, F-17 | Security and polish |

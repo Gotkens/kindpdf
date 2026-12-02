@@ -14,6 +14,7 @@
 //   - Works on mobile
 
 import React, { useState, useRef } from 'react';
+import { apiFetch } from '../api';
 
 /**
  * MergeModal
@@ -24,8 +25,10 @@ import React, { useState, useRef } from 'react';
  *   currentFilename {string} — current working PDF filename (for backend call)
  *   onClose        {fn}     — called when user cancels
  *   onMergeComplete {fn(newFilename, newNumPages)} — called after successful merge
+ *   buildPayload    {fn} — returns the user's unsaved edits (annotations, page order,
+ *                          rotations, form values, password) so the merge keeps them (F-05)
  */
-function MergeModal({ isOpen, currentNumPages, currentFilename, onClose, onMergeComplete }) {
+function MergeModal({ isOpen, currentNumPages, currentFilename, onClose, onMergeComplete, buildPayload }) {
   const [step, setStep]                 = useState(1);
   const [uploadedFilename, setUploadedFilename] = useState(null);  // server filename after upload
   const [uploadedName, setUploadedName]         = useState('');    // original name for display
@@ -54,23 +57,27 @@ function MergeModal({ isOpen, currentNumPages, currentFilename, onClose, onMerge
       const formData = new FormData();
       formData.append('file', file);
 
-      const res = await fetch('/api/upload', {
-        method: 'POST',
-        body: formData,
-      });
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        throw new Error(data.error || 'Upload failed.');
+      // ?library=0 — this helper file shouldn't appear as its own entry in My Files
+      const { ok, data, error } = await apiFetch('/api/upload?library=0', { method: 'POST', body: formData });
+      if (!ok) {
+        setErrorMsg(error);
+        return;
       }
 
       // Count pages by loading the PDF briefly with PDF.js
-      // We use a quick fetch + getDocument to get numPages
       const pdfUrl = `/api/pdf/${encodeURIComponent(data.filename)}`;
       const { getDocument } = await import('pdfjs-dist');
-      const pdfTask = getDocument(pdfUrl);
-      const pdfDoc  = await pdfTask.promise;
-      const numPages = pdfDoc.numPages;
-      pdfDoc.destroy();
+      let numPages;
+      try {
+        const pdfDoc = await getDocument(pdfUrl).promise;
+        numPages = pdfDoc.numPages;
+        pdfDoc.destroy();
+      } catch (pdfErr) {
+        setErrorMsg(pdfErr?.name === 'PasswordException'
+          ? 'That PDF is password-protected. Open it in KindPDF, remove its password (Lock PDF → Remove Password), then try again.'
+          : 'That file could not be opened. It may be damaged or not a real PDF.');
+        return;
+      }
 
       setUploadedFilename(data.filename);
       setUploadedName(file.name);
@@ -78,8 +85,6 @@ function MergeModal({ isOpen, currentNumPages, currentFilename, onClose, onMerge
       setInsertAfterPage(-1); // default: append at end
       setStep(2);
 
-    } catch (err) {
-      setErrorMsg(`Could not load that file: ${err.message}`);
     } finally {
       setIsUploading(false);
       // Reset file input so picking the same file again triggers onChange
@@ -92,30 +97,25 @@ function MergeModal({ isOpen, currentNumPages, currentFilename, onClose, onMerge
     setErrorMsg('');
     setIsMerging(true);
 
-    try {
-      const res = await fetch('/api/merge-pdf', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          baseFilename:    currentFilename,
-          mergeFilename:   uploadedFilename,
-          insertAfterPage: insertAfterPage,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        throw new Error(data.error || 'Merge failed.');
-      }
-
-      // Notify parent — it will reload the viewer with the new file
-      onMergeComplete(data.filename, data.numPages);
-      handleClose();
-
-    } catch (err) {
-      setErrorMsg(`Something went wrong: ${err.message}`);
-    } finally {
-      setIsMerging(false);
+    // The user's unsaved edits are sent along and applied BEFORE the merge,
+    // so nothing is lost (F-05). Page numbers here are the ones shown on screen.
+    const { ok, data, error } = await apiFetch('/api/merge-pdf', {
+      json: {
+        ...(buildPayload ? buildPayload() : {}),
+        baseFilename:    currentFilename,
+        mergeFilename:   uploadedFilename,
+        insertAfterPage: insertAfterPage,
+      },
+    });
+    setIsMerging(false);
+    if (!ok) {
+      setErrorMsg(error);
+      return;
     }
+
+    // Notify parent — it will reload the viewer with the new file
+    onMergeComplete(data.filename, data.numPages);
+    handleClose();
   };
 
   // Reset all state on close
