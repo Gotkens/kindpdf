@@ -43,7 +43,7 @@ const DRAW_CANVAS_HEIGHT = 180;
 //     (near-white pixels from the drawing pad, typed canvas or a scanned photo
 //     become transparent), trimmed to the ink with a little breathing room;
 //   • a very light KindPDF watermark (logo mark + name) behind the ink;
-//   • optionally "Digitally signed on 03-Dec-2026" under a hairline.
+//   • optionally "Electronically Signed on 03-Dec-2026" under a hairline.
 // The result is one transparent PNG, drawn at 2× for crisp printing.
 
 const SIG_W        = 640;      // output width in pixels
@@ -54,7 +54,7 @@ const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', '
 
 export function formatSignedDate(date) {
   const dd = String(date.getDate()).padStart(2, '0');
-  return `Digitally signed on ${dd}-${MONTHS[date.getMonth()]}-${date.getFullYear()}`;
+  return `Electronically Signed on ${dd}-${MONTHS[date.getMonth()]}-${date.getFullYear()}`;
 }
 
 // Rounded rectangle path (ctx.roundRect isn't in every browser yet).
@@ -178,7 +178,8 @@ export default function SignatureModal({ onComplete, onCancel }) {
   // Step 3 state
   const [previewDataUrl, setPreviewDataUrl]     = useState(null);
   const [capturedDataUrl, setCapturedDataUrl]   = useState(null); // snapshot taken before step 2 unmounts
-  const [includeDate, setIncludeDate]           = useState(false);
+  // On by default (Dec 2026): "Electronically Signed on DD-MMM-YYYY" under the signature; untick to leave it off
+  const [includeDate, setIncludeDate]           = useState(true);
   const [dateText, setDateText]                 = useState('');
 
   // ── Initialise date string once ────────────────────────────────────────────
@@ -704,7 +705,7 @@ export default function SignatureModal({ onComplete, onCancel }) {
                   aria-label="Include today's date below my signature"
                 />
                 <div>
-                  <div className="text-base font-medium text-gray-800">Add today's date</div>
+                  <div className="text-base font-medium text-gray-800">Show the date I signed</div>
                   <div className="text-sm text-gray-500">{dateText}</div>
                 </div>
               </label>

@@ -4,10 +4,14 @@
 // Renders a draggable, editable text box directly on the PDF page.
 //
 // Modes:
-//   isNewlyPlaced  — starts immediately in edit mode (no separate popup)
+//   isNewlyPlaced  — starts immediately in edit mode
 //   isSelected     — shows a blue selection border; toolbar controls apply to this box
-//   display mode   — shows styled text; drag to move, double-click to edit
-//   edit mode      — textarea at correct font/size/color; Enter commits, Esc cancels
+//   display mode   — shows styled text; drag to move, double-click (or right-click →
+//                    Edit) to edit; with the Add Text tool active, one click edits
+//   edit mode      — typing happens right on the page (Dec 2026): no box, no Done
+//                    button — the text looks exactly as it will be saved, with a
+//                    blinking cursor. Clicking elsewhere or Enter finishes
+//                    (Shift+Enter = new line), Esc cancels, an empty box disappears.
 
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 
@@ -46,24 +50,26 @@ export default function TextBoxOverlay({
   onDelete,
   onUpdate,            // called with { x, y } | { text } | { fontFamily } etc.
   onSelect,            // called when box is clicked (not dragging)
+  onContextMenu,       // (event) => void — right-click menu (Cut / Copy / Edit / Delete)
   isSelected,
   isNewlyPlaced,       // if true, start immediately in edit mode
+  editOnClick,         // Add Text tool active: a single click starts editing
+  editRequest,         // changes (e.g. a counter) when the parent asks to edit this box
   eraserActive,
   interactionDisabled, // disable pointer events when a non-eraser tool is active
 }) {
   const [isEditing, setIsEditing]   = useState(isNewlyPlaced || false);
   const [editText, setEditText]     = useState(ann.text || '');
   const [hovered, setHovered]       = useState(false);
-
   const containerRef      = useRef(null);
   const textareaRef       = useRef(null);
   const isDraggingRef     = useRef(false);
   const localPosRef       = useRef({ x: ann.x, y: ann.y });
-  const isNewlyPlacedRef  = useRef(isNewlyPlaced);
   const isEditingRef      = useRef(isEditing);
+  const editTextRef       = useRef(editText);
 
-  // Keep isEditingRef in sync so the blur handler captures the current value
   useEffect(() => { isEditingRef.current = isEditing; }, [isEditing]);
+  useEffect(() => { editTextRef.current = editText; }, [editText]);
 
   // Sync position when parent changes ann (e.g. undo)
   useEffect(() => {
@@ -79,21 +85,83 @@ export default function TextBoxOverlay({
     if (!isEditing) setEditText(ann.text || '');
   }, [ann.text, isEditing]);
 
-  // Auto-focus textarea when entering edit mode
-  useEffect(() => {
-    if (isEditing && textareaRef.current) {
-      textareaRef.current.focus();
-      textareaRef.current.select();
-    }
-  }, [isEditing]);
+  // Put the cursor after the last letter (like clicking at the end of a line).
+  const focusAtEnd = useCallback(() => {
+    const ta = textareaRef.current;
+    if (!ta) return;
+    ta.focus();
+    const end = ta.value.length;
+    ta.setSelectionRange(end, end);
+  }, []);
 
-  // ── Drag to move ──────────────────────────────────────────────────
+  useEffect(() => { if (isEditing) focusAtEnd(); }, [isEditing, focusAtEnd]);
+
+  // The parent asked to edit this box (right-click → Edit).
+  useEffect(() => {
+    if (!editRequest) return;
+    setEditText(ann.text || '');
+    setIsEditing(true);
+    setTimeout(focusAtEnd, 0);
+  }, [editRequest]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // After the font, size, colour or Bold/Italic/Underline changes from the toolbar
+  // while typing, give the cursor back so the user can keep typing.
+  useEffect(() => {
+    if (isEditingRef.current) setTimeout(focusAtEnd, 0);
+  }, [ann.fontSize, ann.fontFamily, ann.color, ann.isBold, ann.isItalic, ann.isUnderline, focusAtEnd]);
+
+  // ── Finish / cancel editing ──────────────────────────────────────
+  const commitEdit = useCallback(() => {
+    if (!isEditingRef.current) return;
+    isEditingRef.current = false;
+    setIsEditing(false);
+    const text = editTextRef.current.replace(/\s+$/, '');   // drop trailing spaces / lines
+    if (!text.trim()) onDelete();
+    else if (text !== ann.text) onUpdate({ text });
+  }, [ann.text, onDelete, onUpdate]);
+
+  const cancelEdit = useCallback(() => {
+    isEditingRef.current = false;
+    setIsEditing(false);
+    setEditText(ann.text || '');
+    if (!ann.text) onDelete();
+  }, [ann.text, onDelete]);
+
+  // Clicking anywhere else finishes the text — except the toolbar's text style
+  // controls (font, size, colour, B / I / U; marked data-text-style-controls), which
+  // the user may set before or while typing. Save, Undo, tools etc. finish it first.
+  useEffect(() => {
+    if (!isEditing) return;
+    const onDocMouseDown = e => {
+      if (textareaRef.current && textareaRef.current.contains(e.target)) return;
+      if (e.target.closest && e.target.closest('[data-text-style-controls]')) return;
+      commitEdit();
+    };
+    document.addEventListener('mousedown', onDocMouseDown, true);
+    return () => document.removeEventListener('mousedown', onDocMouseDown, true);
+  }, [isEditing, commitEdit]);
+
+  const handleKeyDown = (e) => {
+    if (e.key === 'Escape') { e.stopPropagation(); cancelEdit(); return; }
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); commitEdit(); }   // Shift+Enter = new line
+  };
+
+  const handleBlur = (e) => {
+    // Focus moved to the text style controls: keep editing (cursor comes back after).
+    if (e.relatedTarget && e.relatedTarget.closest && e.relatedTarget.closest('[data-text-style-controls]')) return;
+    // No new focus target = a mouse click on something that can't take focus, or the
+    // window lost focus (Alt+Tab). Mouse clicks are judged by the click watcher above.
+    if (!e.relatedTarget) return;
+    commitEdit();   // keyboard (Tab) or another field took the focus
+  };
+
+  // ── Drag to move / click to select or edit ───────────────────────
   const handleMouseDown = useCallback((e) => {
+    if (e.button !== 0) return;                      // right-click → context menu only
     if (eraserActive) { onDelete(); return; }
     if (isEditing) return; // let clicks fall through to the textarea
     e.preventDefault();
     e.stopPropagation();
-
     isDraggingRef.current = false;
     const startMouseX = e.clientX;
     const startMouseY = e.clientY;
@@ -110,34 +178,20 @@ export default function TextBoxOverlay({
         containerRef.current.style.top  = `${localPosRef.current.y * scale}px`;
       }
     };
-
     const onMouseUp = () => {
       window.removeEventListener('mousemove', onMouseMove);
       window.removeEventListener('mouseup',   onMouseUp);
       if (isDraggingRef.current) {
         onUpdate({ x: localPosRef.current.x, y: localPosRef.current.y });
       } else {
-        // Pure click — select this text box
         if (onSelect) onSelect();
+        if (editOnClick) { setEditText(ann.text || ''); setIsEditing(true); }
       }
       isDraggingRef.current = false;
     };
-
     window.addEventListener('mousemove', onMouseMove);
     window.addEventListener('mouseup',   onMouseUp);
-  }, [eraserActive, isEditing, scale, onDelete, onUpdate, onSelect]);
-
-  // ── Edit mode ────────────────────────────────────────────────────
-  const commitEdit = useCallback(() => {
-    const trimmed = editText.trim();
-    setIsEditing(false);
-    isNewlyPlacedRef.current = false;
-    if (!trimmed) {
-      onDelete();
-    } else {
-      onUpdate({ text: trimmed });
-    }
-  }, [editText, onDelete, onUpdate]);
+  }, [eraserActive, isEditing, scale, onDelete, onUpdate, onSelect, editOnClick, ann.text]);
 
   const handleDoubleClick = (e) => {
     if (eraserActive) return;
@@ -146,48 +200,33 @@ export default function TextBoxOverlay({
     setIsEditing(true);
   };
 
-  const handleKeyDown = (e) => {
-    if (e.key === 'Escape') {
-      setIsEditing(false);
-      isNewlyPlacedRef.current = false;
-      setEditText(ann.text || '');
-      if (!ann.text) onDelete();
-      return;
-    }
-    // Shift+Enter = newline; plain Enter = commit
-    if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault();
-      commitEdit();
-    }
+  const handleContextMenu = (e) => {
+    if (isEditing || eraserActive || !onContextMenu) return;   // native menu while typing
+    e.preventDefault();
+    e.stopPropagation();
+    if (onSelect) onSelect();
+    onContextMenu(e);
   };
 
-  const handleBlur = () => {
-    // If this is a brand-new, still-empty textbox, don't auto-commit on blur.
-    // The user might be clicking the font/size/color controls in the toolbar to
-    // configure the text BEFORE they start typing. Auto-committing here would
-    // immediately delete the empty box and make it impossible to change the font.
-    // They can still cancel with Esc or close by clicking elsewhere after typing.
-    if (isNewlyPlacedRef.current && !editText.trim()) return;
-
-    // Small timeout so "Done" button onMouseDown fires first
-    setTimeout(() => {
-      if (isEditingRef.current) commitEdit();
-    }, 120);
-  };
-
-  // ── Styles ───────────────────────────────────────────────────────
+  // ── Styles (identical while typing and when finished) ────────────
   const cssFontFamily = FONT_FAMILY_MAP[ann.fontFamily] || ann.fontFamily || 'Arial, Helvetica, sans-serif';
   const fontSize      = (ann.fontSize || 14) * scale;
   const color         = ann.color || '#1a1a1a';
   const fontWeight    = ann.isBold ? 'bold' : 'normal';
   const textDecoration = ann.isUnderline ? 'underline' : 'none';
   const fontStyle      = ann.isItalic ? 'italic' : 'normal';   // F-23
+  const textStyle = {
+    fontSize, fontFamily: cssFontFamily, fontWeight, textDecoration, fontStyle, color,
+    lineHeight: 1.4, margin: 0, whiteSpace: 'pre',
+  };
 
-  // Size the textarea generously based on current text
-  const lines       = (editText || ' ').split('\n');
-  const maxLineLen  = Math.max(...lines.map(l => l.length), 12);
-  const textareaW   = Math.max(160, maxLineLen * (ann.fontSize || 14) * 0.58 * scale + 32);
-  const textareaH   = Math.max(40,  lines.length * (ann.fontSize || 14) * 1.5 * scale + 16);
+  // Size the typing area to exactly fit the text (plus room for the cursor).
+  const lines = (editText || '').split('\n');
+  const measure = measureCtx();
+  measure.font = `${fontStyle} ${fontWeight} ${fontSize}px ${cssFontFamily}`;
+  const textW = Math.max(...lines.map(l => measure.measureText(l).width), 0);
+  const editW = Math.ceil(textW + fontSize * 0.6);
+  const editH = Math.ceil(lines.length * fontSize * 1.4);
 
   return (
     <div
@@ -200,58 +239,37 @@ export default function TextBoxOverlay({
       }}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
+      onContextMenu={handleContextMenu}
     >
       {isEditing ? (
-        // ── Edit mode ────────────────────────────────────────────
-        <div className="flex flex-col gap-0.5">
-          <textarea
-            ref={textareaRef}
-            value={editText}
-            onChange={e => setEditText(e.target.value)}
-            onKeyDown={handleKeyDown}
-            onBlur={handleBlur}
-            onClick={e => e.stopPropagation()}
-            className="border-2 border-blue-400 rounded outline-none resize bg-white bg-opacity-95 px-1.5 py-1 shadow-lg"
-            style={{
-              fontSize,
-              fontFamily: cssFontFamily,
-              fontWeight,
-              textDecoration,
-              fontStyle,
-              color,
-              minWidth: textareaW,
-              minHeight: textareaH,
-              lineHeight: 1.4,
-            }}
-          />
-          <div className="flex gap-1">
-            <button
-              onMouseDown={e => { e.preventDefault(); commitEdit(); }}
-              className="flex-1 text-sm bg-blue-500 hover:bg-blue-600 text-white rounded py-0.5 font-medium transition-colors shadow-sm"
-            >
-              ✓ Done
-            </button>
-            <button
-              onMouseDown={e => {
-                e.preventDefault();
-                setIsEditing(false);
-                isNewlyPlacedRef.current = false;
-                setEditText(ann.text || '');
-                if (!ann.text) onDelete();
-              }}
-              className="px-2 text-sm text-gray-400 hover:text-gray-600 rounded hover:bg-gray-100 transition-colors"
-            >
-              ✕
-            </button>
-          </div>
-          <p className="text-gray-500" style={{ fontSize: 14, margin: 0 }}>
-            Enter to finish · Shift+Enter for new line · Esc to cancel
-          </p>
-        </div>
+        // ── Typing right on the page ─────────────────────────────
+        <textarea
+          ref={textareaRef}
+          value={editText}
+          onChange={e => setEditText(e.target.value)}
+          onKeyDown={handleKeyDown}
+          onBlur={handleBlur}
+          onClick={e => e.stopPropagation()}
+          onMouseDown={e => e.stopPropagation()}
+          aria-label="Type your text"
+          wrap="off"
+          spellCheck
+          className="block bg-transparent border-0 outline-none resize-none overflow-hidden"
+          style={{
+            ...textStyle,
+            padding: '2px 4px',          // same as the finished text below
+            width: editW + 8,
+            height: editH + 4,
+            boxSizing: 'border-box',
+            caretColor: color,
+          }}
+        />
       ) : (
         // ── Display mode ─────────────────────────────────────────
         <div
-          className={`relative cursor-move px-1 py-0.5 rounded transition-all select-none ${
+          className={`relative px-1 py-0.5 rounded transition-all select-none ${
+            editOnClick ? 'cursor-text' : 'cursor-move'
+          } ${
             eraserActive
               ? 'outline outline-2 outline-red-400 bg-red-50 bg-opacity-60 cursor-crosshair'
               : isSelected
@@ -266,26 +284,13 @@ export default function TextBoxOverlay({
           title={
             eraserActive
               ? 'Click to delete this text'
-              : isSelected
-              ? 'Drag to move · Double-click to edit · Change style in toolbar above'
-              : 'Click to select · Drag to move · Double-click to edit'
+              : editOnClick
+              ? 'Click to change this text'
+              : 'Click to select · Drag to move · Double-click to change the text · Right-click for more'
           }
         >
-          <p
-            style={{
-              fontSize,
-              fontFamily: cssFontFamily,
-              fontWeight,
-              textDecoration,
-              fontStyle,
-              color,
-              lineHeight: 1.4,
-              margin: 0,
-              whiteSpace: 'pre-wrap',
-              pointerEvents: 'none',
-            }}
-          >
-            {ann.text || '\u00A0' /* non-breaking space keeps height */}
+          <p style={{ ...textStyle, pointerEvents: 'none' }}>
+            {ann.text || ' ' /* non-breaking space keeps height */}
           </p>
 
           {/* ✕ delete button — visible on hover or when selected */}
@@ -305,4 +310,11 @@ export default function TextBoxOverlay({
       )}
     </div>
   );
+}
+
+// One shared off-screen canvas for measuring text widths.
+let _measureCtx = null;
+function measureCtx() {
+  if (!_measureCtx) _measureCtx = document.createElement('canvas').getContext('2d');
+  return _measureCtx;
 }

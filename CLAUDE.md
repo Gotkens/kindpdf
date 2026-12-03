@@ -2,7 +2,7 @@
 
 > This file is read by Claude at the start of every session.
 > Keep it updated. It is the project's memory.
-> Last updated: December 3, 2026 (session 11 — desktop app build file, no sign-in at home, movable signatures, 14px text)
+> Last updated: December 3, 2026 (session 11 — desktop app, signatures, 14px text; then real-use fixes: typing on the page, cut/copy/paste, Select tool)
 
 ---
 
@@ -157,7 +157,7 @@ kindpdf/
 
 Phase 0 ✅ · Phase 1.1–1.7 ✅ · Phase 2.1 (accounts) ✅ · Phase 2.2 (My Files) ✅ · PWA ✅
 **Code review fixes:** sessions 1–4 ✅, plus F-09, B-04, B-09, F-18, D-02, F-26 ✅ (see review file)
-**Desktop .exe:** build file written and tested in the cloud (Dec 3) — **first build on the Windows PC pending**
+**Desktop .exe:** ✅ built on Windows and in real use (Dec 3) — `build_exe.bat`
 **Phase 2 complete:** ☐ No · **Phase 3 complete:** ☐ No
 
 ---
@@ -177,7 +177,7 @@ Phase 0 ✅ · Phase 1.1–1.7 ✅ · Phase 2.1 (accounts) ✅ · Phase 2.2 (My 
 - ✅ **Turned pages:** annotations stay on the same words when a page is rotated (incl. page Undo/Redo) and save/reopen in the right place (B-09)
 - ✅ Save As PDF — native PDF annotation objects; highlights merged; native Save As dialog
 - ✅ Annotation round-trip — saved annotations reload as editable objects; **re-saving a reopened file no longer doubles them** (Dec 3)
-- ✅ **Signatures** — 3-step wizard (Draw / Type / Upload); see-through background; very light KindPDF watermark (logo mark + name) behind the ink; optional "Digitally signed on DD-MMM-YYYY" line; click to place, drag + resize; **saved as a KindPDF stamp annotation, so they reopen movable**, upright on turned pages, and survive Insert Another PDF (Dec 3)
+- ✅ **Signatures** — 3-step wizard (Draw / Type / Upload); see-through background; very light KindPDF watermark (logo mark + name) behind the ink; optional "Electronically Signed on DD-MMM-YYYY" line; click to place, drag + resize; **saved as a KindPDF stamp annotation, so they reopen movable**, upright on turned pages, and survive Insert Another PDF (Dec 3)
 - ✅ Page management — delete, rotate, reorder (incl. group drag), extract (display order, with edits), merge ("Insert Another PDF", keeps edits); staged until Save; separate page undo/redo
 - ✅ Form filling (AcroForm text/checkbox/radio/dropdown/listbox), calculated fields, XFA banner, push-button overlays
 - ✅ Password protection — Lock / Unlock (include edits, keep real file name); protected PDFs: Save / Print / forms / annotations work after entering the password; saved copies keep the password
@@ -192,6 +192,11 @@ Phase 0 ✅ · Phase 1.1–1.7 ✅ · Phase 2.1 (accounts) ✅ · Phase 2.2 (My 
 - ✅ Old copies in `uploads/` cleaned up hourly (not in My Files + unused 24 h) (B-04)
 - ✅ Non-English file names kept for display (B-07); 50 MB upload limit with a friendly message
 - ✅ All UI text ≥ 14px (Dec 3)
+- ✅ **Type right on the page** (Dec 3, from real use): Add Text shows only a blinking cursor — the text looks exactly as it will be saved (no box, no Done button, no hint line). Click elsewhere or Enter finishes (Shift+Enter = new line), Esc cancels, an empty box disappears. Font / size / colour / B I U can be changed while typing. Double-click (or click with Add Text on) edits with the cursor after the last letter
+- ✅ **Add Text stays selected** after placing a box — click a field, type, click the next field, type
+- ✅ **Select tool** (arrow, first button after ANNOTATE) puts any tool away; Esc does the same
+- ✅ **Cut / Copy / Paste** for text boxes, notes, signatures and drawings: click to select (drawings: click on the line → dashed outline), Ctrl+C / Ctrl+X / Ctrl+V (pastes where the mouse is, any page) / Delete; right-click menu with Cut, Copy, Paste here, Edit (text and notes), Delete (ContextMenu.js). Undo works for all of it
+- ✅ The page no longer jumps when the toolbar grows or shrinks (e.g. text style row appearing) — `keepPageStill` in PDFViewer.js
 
 ---
 
@@ -199,7 +204,7 @@ Phase 0 ✅ · Phase 1.1–1.7 ✅ · Phase 2.1 (accounts) ✅ · Phase 2.2 (My 
 
 See `KindPDF_Code_Review_2026-12-02.md` for the full list. Open items:
 
-- ☐ **Desktop .exe first build on Windows** — run `build_exe.bat`, then check Save As, Print, opening files and the close warning inside the app window (the cloud tests can't run WebView2)
+- ☐ **Desktop app — still to confirm by hand:** Save As dialog, Print, the close warning and the single-window check inside the app window (the cloud tests can't run WebView2). The build and startup are confirmed (Dec 3)
 - ☐ Touch devices can't use most tools (F-10) — matters for tablets/phones, less for the Windows app
 - ☐ PDFViewer.js (~2,900 lines) and app.py (~1,800 lines) should be split up before Edit Text (F-21, B-16); add automated tests to the repo (D-05 — tests currently live only in Claude's workspace)
 - ☐ Google and Apple sign-in — stubs only; need a live HTTPS domain (web version only)
@@ -259,7 +264,7 @@ Edit real PDF text (text-based PDFs only). Smart block grouping (font, size, col
 - **Signatures:** saved as KindPDF stamp annotations (`_SIGNATURE_MARKER = 'kindpdf-signature'`;
   `_add_signature_stamp` writes the stamp box + an upright drawing matrix directly; `_signature_png` reads
   the original image back). Reopen movable, identical image, upright on 0/90/180/270° pages, survive merge.
-  New look: transparent background, light KindPDF watermark, "Digitally signed on DD-MMM-YYYY" (`composeSignature`
+  New look: transparent background, light KindPDF watermark, "Electronically Signed on DD-MMM-YYYY" (`composeSignature`
   in SignatureModal.js). Default placed width 200 pt.
 - **Bug fix (found while doing signatures):** re-saving a reopened file doubled its annotations. The editor now
   sends `replaceFileAnnotations: true` when it loaded the file's annotations, and the backend removes the
@@ -268,6 +273,8 @@ Edit real PDF text (text-based PDFs only). Smart block grouping (font, size, col
 - **14px minimum UI text** everywhere (text-xs → text-sm; Sidebar inline sizes; sidebar widened w-44 / w-56;
   font-size select w-20). Design rule 5 updated.
 - Tests (in Claude's workspace): backend 32, rotation 32, cleanup 8, signatures 30, browser 15+9+7+7, desktop 10 — all pass.
+- **First Windows build worked** (`build_exe.bat`, KindPDF started in 1.4 s, own window). Logs: `build_log.txt`, `%LOCALAPPDATA%\KindPDF\kindpdf.log`.
+- **Real-use fixes the same day:** type right on the page (no box / Done), Add Text stays selected, Select tool + Esc, Cut / Copy / Paste / Delete + right-click menu for text, notes, signatures and drawings, page no longer jumps when the toolbar changes height. Browser tests: edit 21 + signature copy 5; all earlier suites still pass.
 
 **Previous session:** December 2, 2026 afternoon (session 10, Opus) — F-26 (form text fields couldn't be
 typed into: pan handler called preventDefault), B-09 (turned pages), F-09 (big PDFs), B-04 (cleanup),
@@ -278,9 +285,9 @@ KindPDF app removed.
 
 ## Next Session Goal
 
-1. Double-click `build_exe.bat`; when it finishes, test the app window: open a PDF, sign, Save As (save dialog),
-   Print, Save to My Files, close with unsaved changes (warning), open twice (single window). Claude reads
-   `build_log.txt` and `%LOCALAPPDATA%\KindPDF\kindpdf.log` if anything fails.
+1. Keep using the desktop app for real work and note anything awkward. Still to confirm inside the app window:
+   Save As (save dialog), Print, close with unsaved changes (warning), open twice (single window).
+   After code changes: `save_to_github.bat`, then `build_exe.bat` (close KindPDF first).
 2. Then (pick one): F-10 touch support · F-21/B-16 refactor + D-05 tests in the repo · uninstaller.
 
 ---
@@ -289,7 +296,7 @@ KindPDF app removed.
 
 | Date | What Was Accomplished |
 |---|---|
-| Dec 3, 2026 (s11) | Desktop app build file (build_exe.bat, packaging/), desktop mode (no sign-in), movable watermarked signatures with "Digitally signed on" date, fix doubled annotations on re-save, 14px minimum text |
+| Dec 3, 2026 (s11) | Desktop app build file (build_exe.bat, packaging/) — first Windows build worked; desktop mode (no sign-in), movable watermarked signatures with "Electronically Signed on" date, fix doubled annotations on re-save, 14px minimum text; real-use fixes: type on the page, Add Text stays on, Select tool, cut/copy/paste + right-click menu |
 | Dec 2, 2026 (s10) | F-26 form typing, B-09 turned pages, F-09 big PDFs, B-04 cleanup, F-18/D-02 service worker; moved project to C:\Dev\KindPDF |
 | Dec 2, 2026 (s9) | Review sessions 1–4: unsaved-changes dialog, shared output pipeline (Print/Lock/Merge/Extract include edits), protected-PDF support, plain-English errors, home-screen Sign In, Italic, Save to My Files, eraser undo, search after zoom, lower Cross Out line |
 | Dec 2, 2026 (s8) | File-loss recovery: restored from GitHub + local frontend; rebuilt Phase 2.1/2.2/claim backend; new requirements.txt; Docker CSS verified correct (cache theory); full code review written (KindPDF_Code_Review_2026-12-02.md) |
@@ -327,8 +334,12 @@ KindPDF app removed.
 | Windows only for now | No Mac available to build or test on (Dec 3) |
 | No sign-in in the desktop app | One person per home PC; accounts are a hurdle for the target user. One local user, My Files always on (Dec 3) |
 | Signatures saved as stamp annotations | Shown/printed by every reader, yet KindPDF can read the image back and make them movable again (Dec 3) |
-| Signature look: transparent + light KindPDF watermark + "Digitally signed on DD-MMM-YYYY" | Professional e-signature appearance; ink sits on the signature line (Dec 3). Note: it is an electronic signature image, not a certificate-based digital signature |
+| Signature look: transparent + light KindPDF watermark + "Electronically Signed on DD-MMM-YYYY" | Professional e-signature appearance; ink sits on the signature line (Dec 3). Note: it is an electronic signature image, not a certificate-based digital signature |
 | Minimum UI text 14px (was 16px) | Owner's decision Dec 3; everything checked to meet it |
+| Text is typed directly on the page, WYSIWYG | Owner's request from real use (Dec 3): a preview box + Done button felt unnatural |
+| Add Text stays on; Select button / Esc to put tools away | Filling many fields shouldn't need a click on Add Text each time (Dec 3) |
+| Signature tool still places one signature per click on Sign | Avoids accidental extra signatures; use Ctrl+C / Ctrl+V to repeat initials (Dec 3) |
+| KindPDF's own clipboard for added items | Items can be pasted on any page; typing boxes keep normal text copy/paste (Dec 3) |
 | Project folder outside OneDrive (C:\Dev\KindPDF) | Sync tools and build tools fight over files; git + GitHub is the backup (Dec 2) |
 | Tailwind v3.4 not v4 | v4 removed the init command and changed config format |
 | PDF.js worker from local node_modules | CDN version was mismatched |

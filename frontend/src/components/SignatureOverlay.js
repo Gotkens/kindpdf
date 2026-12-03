@@ -33,6 +33,9 @@ export default function SignatureOverlay({
   onDelete,
   eraserActive,
   interactionDisabled,
+  isSelected,          // selected (Select tool click): shows handles; Ctrl+C / X / Delete apply
+  onSelect,
+  onContextMenu,       // (event) => void — right-click menu
 }) {
   const containerRef = useRef(null);
   const isDraggingRef = useRef(false);
@@ -51,6 +54,7 @@ export default function SignatureOverlay({
   // ── Drag to move ────────────────────────────────────────────────────────────
 
   const handleDragMouseDown = useCallback((e) => {
+    if (e.button !== 0) return;   // right-click → context menu only
     if (eraserActive || e.target.dataset.resize) return;
     e.preventDefault();
     e.stopPropagation();
@@ -79,13 +83,15 @@ export default function SignatureOverlay({
         const dx = (upEvt.clientX - startMouseX) / scale;
         const dy = (upEvt.clientY - startMouseY) / scale;
         onUpdate({ x: startAnnX + dx, y: startAnnY + dy });
+      } else if (onSelect) {
+        onSelect();   // plain click selects it
       }
       isDraggingRef.current = false;
     };
 
     window.addEventListener('mousemove', onMouseMove);
     window.addEventListener('mouseup',   onMouseUp);
-  }, [eraserActive, ann.x, ann.y, scale, onUpdate]);
+  }, [eraserActive, ann.x, ann.y, scale, onUpdate, onSelect]);
 
   // ── Resize handles ──────────────────────────────────────────────────────────
   // corner: 'nw' | 'ne' | 'sw' | 'se'
@@ -172,7 +178,7 @@ export default function SignatureOverlay({
 
   // ── Render ──────────────────────────────────────────────────────────────────
 
-  const showHandles = hovered && !eraserActive;
+  const showHandles = (hovered || isSelected) && !eraserActive;
 
   // Resize handle visual: small square at each corner
   const ResizeHandle = ({ corner }) => {
@@ -209,8 +215,14 @@ export default function SignatureOverlay({
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
       onMouseDown={eraserActive ? undefined : handleDragMouseDown}
-      onClick={eraserActive ? (e) => { e.stopPropagation(); onDelete(); } : undefined}
-      title={eraserActive ? 'Click to delete this signature' : 'Drag to move · Use corners to resize'}
+      onClick={eraserActive ? (e) => { e.stopPropagation(); onDelete(); } : (e) => e.stopPropagation()}
+      onContextMenu={(e) => {
+        if (eraserActive || !onContextMenu) return;
+        e.preventDefault(); e.stopPropagation();
+        if (onSelect) onSelect();
+        onContextMenu(e);
+      }}
+      title={eraserActive ? 'Click to delete this signature' : 'Drag to move · Use corners to resize · Right-click for more'}
     >
       {/* Signature image */}
       <img

@@ -16,7 +16,7 @@
 // search survives zoom/rotation (F-08), fit widest page (F-15), Italic (F-23),
 // Save to My Files (F-13), lower Cross Out line (F-24).
 
-import React, { useEffect, useRef, useState, useCallback } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState, useCallback } from 'react';
 import * as pdfjsLib from 'pdfjs-dist';
 import Toolbar from './Toolbar';
 import Sidebar from './Sidebar';
@@ -30,6 +30,7 @@ import PasswordModal from './PasswordModal';
 import FormOverlay    from './FormOverlay';
 import ButtonOverlay  from './ButtonOverlay';
 import MessageDialog  from './MessageDialog';
+import ContextMenu    from './ContextMenu';
 import { apiFetch, pdfPasswordHeaders } from '../api';
 import { rotateAnnotationHistory } from '../rotateAnnotations';
 
@@ -570,6 +571,12 @@ export default function PDFViewer({
 
   // Selected text box — { pageNum, id } — drives toolbar values
   const [selectedTextBox, setSelectedTextBox] = useState(null);
+  // Dec 2026 — select / cut / copy / paste for things the user added:
+  const [selectedItem, setSelectedItem] = useState(null);   // { pageNum, id } signature / note / drawing
+  const [contextMenu, setContextMenu]   = useState(null);   // right-click menu { x, y, pageNum, id, at }
+  const [editTextBoxRequest, setEditTextBoxRequest] = useState(null);  // { id, n } right-click → Edit
+  const clipboardRef   = useRef(null);   // { ann, pasteCount } — KindPDF's own clipboard
+  const lastPointerRef = useRef(null);   // { pageNum, normX, normY } — mouse position over a page
   // ID of the most recently placed text box (starts in edit mode)
   const [newTextBoxId, setNewTextBoxId] = useState(null);
 
@@ -1630,7 +1637,10 @@ const [openStickyId, setOpenStickyId] = useState(null);
   const handleToolChange = useCallback(tool => {
     setActiveInput(null);
     setSelectedTextBox(null); // deselect any text box when switching tools
+    setSelectedItem(null);
+    setContextMenu(null);
     setNewTextBoxId(null);
+    if (tool !== 'signature_place') setPendingSignature(null);   // Select / another tool cancels placing
     if (tool === 'highlight') setActiveColor(HIGHLIGHT_COLORS[0].value);
     else if (tool === 'underline' || tool === 'strikethrough') setActiveColor(LINE_COLORS[0].value);
     else if (tool === 'pen' || tool === 'sticky') setActiveColor('#1a1a1a');
@@ -1647,6 +1657,179 @@ const [openStickyId, setOpenStickyId] = useState(null);
 
     setActiveTool(tool);
   }, []);
+
+  // ============================================================
+  // ANNOTATION — SELECT, CUT / COPY / PASTE, RIGHT-CLICK MENU (Dec 2026)
+  //
+  // Text boxes, sticky notes, signatures and drawings can be selected (click with
+  // the Select tool), then: Ctrl+C copy · Ctrl+X cut · Ctrl+V paste · Delete.
+  // Right-click shows the same as a menu (plus Edit for text and notes).
+  // KindPDF keeps its own clipboard, so items can be pasted on any page.
+  // ============================================================
+
+  const findAnnotation = (pageNum, id) => (annotationsRef.current[pageNum] || []).find(a => a.id === id);
+
+  const selectAnnotation = useCallback((pageNum, ann) => {
+    if (!ann) { setSelectedTextBox(null); setSelectedItem(null); return; }
+    if (ann.type === 'textbox') { setSelectedItem(null); setSelectedTextBox({ pageNum, id: ann.id }); }
+    else { setSelectedTextBox(null); setSelectedItem({ pageNum, id: ann.id }); }
+  }, []);
+
+  // Top-left corner of an item, and a copy of it moved by (dx, dy)
+  const annTopLeft = ann => (ann.type === 'pen'
+    ? { x: Math.min(...(ann.points || [{ x: 0 }]).map(p => p.x)), y: Math.min(...(ann.points || [{ y: 0 }]).map(p => p.y)) }
+    : { x: ann.x || 0, y: ann.y || 0 });
+  const moveAnn = (ann, dx, dy) => (ann.type === 'pen'
+    ? { ...ann, points: (ann.points || []).map(p => ({ ...p, x: p.x + dx, y: p.y + dy })) }
+    : { ...ann, x: (ann.x || 0) + dx, y: (ann.y || 0) + dy });
+
+  // Mouse position on a page in page coordinates (points at zoom 1, as shown)
+  const pointOnPage = (e, pageNum) => {
+    const el = pageRefs.current[pageNum];
+    if (!el) return { normX: 0, normY: 0 };
+    const r = el.getBoundingClientRect();
+    return { normX: (e.clientX - r.left) / scale, normY: (e.clientY - r.top) / scale };
+  };
+
+  // Which drawing (if any) is under the point — drawings live on a canvas, so they
+  // are found by distance to their lines.
+  const hitTestPen = (pageNum, x, y) => {
+    const pens = (annotations[pageNum] || []).filter(a => a.type === 'pen');
+    const dist = (p, a, b) => {
+      const vx = b.x - a.x, vy = b.y - a.y, len = vx * vx + vy * vy;
+      const t = len ? Math.max(0, Math.min(1, ((p.x - a.x) * vx + (p.y - a.y) * vy) / len)) : 0;
+      return Math.hypot(p.x - (a.x + t * vx), p.y - (a.y + t * vy));
+    };
+    for (let i = pens.length - 1; i >= 0; i--) {
+      const pts = pens[i].points || [];
+      const tol = (pens[i].width || 2) / 2 + 6 / scale;
+      for (let j = 0; j < pts.length; j++) {
+        if (dist({ x, y }, pts[j], pts[j + 1] || pts[j]) <= tol) return pens[i];
+      }
+    }
+    return null;
+  };
+
+  const copyItem = (pageNum, id) => {
+    const ann = findAnnotation(pageNum, id);
+    if (!ann) return false;
+    clipboardRef.current = { ann: JSON.parse(JSON.stringify(ann)), pasteCount: 0 };
+    return true;
+  };
+  const deleteItem = (pageNum, id) => {
+    if (!findAnnotation(pageNum, id)) return false;
+    deleteAnnotation(pageNum, id);
+    selectAnnotation(null);
+    return true;
+  };
+  const cutItem = (pageNum, id) => copyItem(pageNum, id) && deleteItem(pageNum, id);
+
+  // Paste at a point ({ pageNum, normX, normY }) or, with no point, a little below/right
+  // of the original on the current page (each extra paste steps a little further).
+  const pasteClipboard = at => {
+    const clip = clipboardRef.current;
+    if (!clip) return false;
+    const { id, page, ...src } = clip.ann;   // eslint-disable-line no-unused-vars
+    const tl = annTopLeft(src);
+    let pageNum, dx, dy;
+    if (at) {
+      pageNum = at.pageNum; dx = at.normX - tl.x; dy = at.normY - tl.y;
+    } else {
+      clip.pasteCount += 1;
+      pageNum = currentPage; dx = 14 * clip.pasteCount; dy = 14 * clip.pasteCount;
+    }
+    const pasted = moveAnn(src, dx, dy);
+    const newId = addAnnotation(pageNum, pasted);
+    selectAnnotation(pageNum, { ...pasted, id: newId });
+    return true;
+  };
+
+  const currentSelection = () => selectedTextBox || selectedItem;
+
+  const openItemMenu = (e, pageNum, ann) => {
+    setContextMenu({ x: e.clientX, y: e.clientY, pageNum, id: ann.id, type: ann.type,
+                     at: { pageNum, ...pointOnPage(e, pageNum) } });
+  };
+  const openPageMenu = (e, pageNum) => {
+    e.preventDefault();
+    const at = { pageNum, ...pointOnPage(e, pageNum) };
+    const pen = hitTestPen(pageNum, at.normX, at.normY);
+    if (pen) { selectAnnotation(pageNum, pen); openItemMenu(e, pageNum, pen); return; }
+    if (clipboardRef.current) setContextMenu({ x: e.clientX, y: e.clientY, pageNum, id: null, at });
+  };
+
+  // Keep the page still on screen when something above it changes height — e.g. the
+  // text-style row appearing in the toolbar when a text box is selected, or the
+  // "click to place your signature" banner. Without this the page jumped ~40 px,
+  // so the second click of a double-click landed somewhere else (Dec 2026).
+  // Checked right after every render (before the next click is handled) and, for
+  // changes React doesn't cause (window resize), by a ResizeObserver.
+  const containerTopRef = useRef(null);
+  const keepPageStill = useCallback(() => {
+    const el = scrollContainerRef.current;
+    if (!el) { containerTopRef.current = null; return; }
+    const top = el.getBoundingClientRect().top;
+    if (containerTopRef.current !== null && top !== containerTopRef.current) {
+      el.scrollTop += top - containerTopRef.current;
+    }
+    containerTopRef.current = top;
+  }, []);
+  useLayoutEffect(keepPageStill);
+  useEffect(() => {
+    const el = scrollContainerRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(keepPageStill);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [pdfDoc, keepPageStill]);
+
+  // Keyboard: Ctrl+C / Ctrl+X / Ctrl+V / Delete / Esc. Not while typing in a box or
+  // field (those keep their normal text behaviour) or while a dialog is open.
+  const clipboardKeysRef = useRef(null);
+  clipboardKeysRef.current = e => {
+    const t = e.target;
+    if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
+    if (document.querySelector('[role="dialog"]')) return;
+    const mod = e.ctrlKey || e.metaKey;
+    const key = (e.key || '').toLowerCase();
+    const sel = currentSelection();
+    if (mod && key === 'c') { if (sel && copyItem(sel.pageNum, sel.id)) e.preventDefault(); }
+    else if (mod && key === 'x') { if (sel && cutItem(sel.pageNum, sel.id)) e.preventDefault(); }
+    else if (mod && key === 'v') { if (pasteClipboard(lastPointerRef.current)) e.preventDefault(); }
+    else if (!mod && (e.key === 'Delete' || e.key === 'Backspace')) { if (sel && deleteItem(sel.pageNum, sel.id)) e.preventDefault(); }
+    else if (e.key === 'Escape') {
+      if (activeTool) handleToolChange(null);   // back to the Select pointer
+      else selectAnnotation(null);
+    }
+  };
+  useEffect(() => {
+    const onKey = e => clipboardKeysRef.current && clipboardKeysRef.current(e);
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  const contextMenuItems = () => {
+    const m = contextMenu;
+    if (!m) return [];
+    const items = [];
+    if (m.id) {
+      items.push({ key: 'cut',  label: 'Cut',  icon: 'cut',  shortcut: 'Ctrl+X', onClick: () => cutItem(m.pageNum, m.id) });
+      items.push({ key: 'copy', label: 'Copy', icon: 'copy', shortcut: 'Ctrl+C', onClick: () => copyItem(m.pageNum, m.id) });
+    }
+    if (clipboardRef.current) {
+      items.push({ key: 'paste', label: 'Paste here', icon: 'paste', shortcut: 'Ctrl+V', onClick: () => pasteClipboard(m.at) });
+    }
+    if (m.id && m.type === 'textbox') {
+      items.push({ key: 'edit', label: 'Edit', icon: 'edit', onClick: () => setEditTextBoxRequest({ id: m.id, n: Date.now() }) });
+    }
+    if (m.id && m.type === 'sticky') {
+      items.push({ key: 'edit', label: 'Edit', icon: 'edit', onClick: () => setOpenStickyId(m.id) });
+    }
+    if (m.id) {
+      items.push({ key: 'delete', label: 'Delete', icon: 'delete', shortcut: 'Del', danger: true, onClick: () => deleteItem(m.pageNum, m.id) });
+    }
+    return items;
+  };
 
   // Color change — for highlight tools, wrap hex colors in rgba with opacity.
   // When a text box is selected, also update that text box's color immediately.
@@ -1883,7 +2066,8 @@ else if (activeTool === 'sticky') {
       // normally deselects text boxes — skip that once so the new box stays
       // selected and the font / Bold / Italic / Underline controls stay visible (F-25).
       skipNextPageClickRef.current = true;
-      setActiveTool(null); // turn off tool so overlays receive pointer events immediately
+      // The Add Text tool stays on (Dec 2026): click a field, type, click the next
+      // field, type again. Existing text boxes still receive clicks (to edit them).
     }
 
     else if (activeTool === 'eraser') {
@@ -2705,11 +2889,21 @@ else if (activeTool === 'sticky') {
                 data-page-num={pageNum}
                 className="relative shadow-md bg-white"
                 style={pageBoxStyle(pageNum)}
-                onClick={() => {
-                  // clicking page background deselects text box (except the click that just placed one)
+                onClick={e => {
+                  // clicking page background deselects (except the click that just placed a text box)
                   if (skipNextPageClickRef.current) { skipNextPageClickRef.current = false; return; }
-                  setSelectedTextBox(null);
+                  if (!activeTool) {
+                    // Select pointer: clicking a drawing selects it (for Ctrl+C / X / Delete)
+                    const p = pointOnPage(e, pageNum);
+                    const pen = hitTestPen(pageNum, p.normX, p.normY);
+                    selectAnnotation(pen ? pageNum : null, pen);
+                    return;
+                  }
+                  selectAnnotation(null);
                 }}
+                onMouseMove={e => { lastPointerRef.current = { pageNum, ...pointOnPage(e, pageNum) }; }}
+                onMouseLeave={() => { lastPointerRef.current = null; }}
+                onContextMenu={e => openPageMenu(e, pageNum)}
               >
                 {/* Layer 1: PDF canvas */}
                 {/* width/height 0: a blank canvas otherwise takes 300×150 pixels of memory
@@ -2788,6 +2982,25 @@ else if (activeTool === 'sticky') {
                   </div>
                 )}
 
+                {/* ── Dashed outline around a selected drawing ── */}
+                {selectedItem && selectedItem.pageNum === pageNum && (() => {
+                  const ann = (annotations[pageNum] || []).find(a => a.id === selectedItem.id && a.type === 'pen');
+                  if (!ann || !(ann.points || []).length) return null;
+                  const xs = ann.points.map(p => p.x), ys = ann.points.map(p => p.y);
+                  const pad = (ann.width || 2) / 2 + 4;
+                  return (
+                    <div
+                      aria-hidden="true"
+                      className="absolute border-2 border-dashed border-blue-500 rounded pointer-events-none z-20"
+                      style={{
+                        left: (Math.min(...xs) - pad) * scale, top: (Math.min(...ys) - pad) * scale,
+                        width: (Math.max(...xs) - Math.min(...xs) + pad * 2) * scale,
+                        height: (Math.max(...ys) - Math.min(...ys) + pad * 2) * scale,
+                      }}
+                    />
+                  );
+                })()}
+
                 {/* ── Sticky note HTML overlays (hover to read, drag to move, ✕ to delete) ── */}
                 {(annotations[pageNum] || [])
                   .filter(ann => ann.type === 'sticky')
@@ -2802,6 +3015,9 @@ else if (activeTool === 'sticky') {
   onUpdate={updates => updateAnnotation(pageNum, ann.id, updates)}
   openForEdit={openStickyId === ann.id}
   onOpenHandled={() => setOpenStickyId(null)}
+  isSelected={selectedItem?.id === ann.id}
+  onSelect={() => selectAnnotation(pageNum, ann)}
+  onContextMenu={e => openItemMenu(e, pageNum, ann)}
 />
                   ))
                 }
@@ -2818,7 +3034,10 @@ else if (activeTool === 'sticky') {
                       interactionDisabled={!!(activeTool && activeTool !== 'eraser' && activeTool !== 'textbox')}
                       isSelected={selectedTextBox?.id === ann.id}
                       isNewlyPlaced={ann.id === newTextBoxId}
-                      onSelect={() => setSelectedTextBox({ pageNum, id: ann.id })}
+                      editOnClick={activeTool === 'textbox'}
+                      editRequest={editTextBoxRequest?.id === ann.id ? editTextBoxRequest.n : 0}
+                      onContextMenu={e => openItemMenu(e, pageNum, ann)}
+                      onSelect={() => selectAnnotation(pageNum, ann)}
                       onDelete={() => {
                         deleteAnnotation(pageNum, ann.id);
                         if (ann.id === newTextBoxId) setNewTextBoxId(null);
@@ -2843,7 +3062,10 @@ else if (activeTool === 'sticky') {
                       scale={scale}
                       eraserActive={activeTool === 'eraser'}
                       interactionDisabled={!!(activeTool && activeTool !== 'eraser' && activeTool !== 'signature_place')}
-                      onDelete={() => deleteAnnotation(pageNum, ann.id)}
+                      isSelected={selectedItem?.id === ann.id}
+                      onSelect={() => selectAnnotation(pageNum, ann)}
+                      onContextMenu={e => openItemMenu(e, pageNum, ann)}
+                      onDelete={() => { deleteAnnotation(pageNum, ann.id); if (selectedItem?.id === ann.id) setSelectedItem(null); }}
                       onUpdate={updates => updateAnnotation(pageNum, ann.id, updates)}
                     />
                   ))
@@ -3184,6 +3406,16 @@ else if (activeTool === 'sticky') {
       )}
 
       {/* ── Plain-English messages (replaces alert(), F-12) ──────────── */}
+      {/* Right-click menu for added items (Dec 2026) */}
+      {contextMenu && contextMenuItems().length > 0 && (
+        <ContextMenu
+          x={contextMenu.x}
+          y={contextMenu.y}
+          items={contextMenuItems()}
+          onClose={() => setContextMenu(null)}
+        />
+      )}
+
       <MessageDialog
         isOpen={!!messageBox}
         title={messageBox?.title}

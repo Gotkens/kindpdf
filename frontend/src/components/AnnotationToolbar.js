@@ -214,13 +214,33 @@ export default function AnnotationToolbar({
   const rainbowGradient = 'conic-gradient(from 0deg, #ef4444, #f97316, #eab308, #22c55e, #3b82f6, #8b5cf6, #ef4444)';
 
   return (
-    <div className="bg-amber-50 border-b border-amber-200 px-3 py-1.5 flex items-center gap-1 flex-wrap shadow-sm">
+    <div data-annotation-toolbar className="bg-amber-50 border-b border-amber-200 px-3 py-1.5 flex items-center gap-1 flex-wrap shadow-sm">
 
       {/* ── Section label ── */}
       <span className="text-sm font-bold text-amber-700 uppercase tracking-wider mr-1 hidden lg:block">
         Annotate
       </span>
       <div className="w-px h-5 bg-amber-300 mx-1 hidden lg:block" aria-hidden="true" />
+
+      {/* ── Select (Dec 2026): put tools away and get the normal pointer back, to
+             select, move, right-click or copy things already on the page ── */}
+      <button
+        onClick={() => onToolChange(null)}
+        title="Stop using a tool, so you can select, move, copy or right-click things you've added"
+        aria-label="Select"
+        aria-pressed={!activeTool}
+        className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-sm font-medium transition-all select-none ${
+          !activeTool
+            ? 'bg-blue-100 text-blue-700 ring-2 ring-blue-400 shadow-sm'
+            : 'text-gray-700 hover:bg-white hover:shadow-sm'
+        }`}
+      >
+        <svg className="w-4 h-4 flex-shrink-0" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <path d="M5 3l14 8.2-6.1 1.4L16.4 20l-2.6 1.2-3.5-7.4L5 18.5V3z" />
+        </svg>
+        <span className="hidden sm:inline whitespace-nowrap">Select</span>
+      </button>
+      <div className="w-px h-5 bg-amber-300 mx-1" aria-hidden="true" />
 
       {/* ── Highlight ── */}
       {toolBtn(
@@ -327,7 +347,9 @@ export default function AnnotationToolbar({
 
       {/* Font family + size + bold + underline — visible when Add Text tool is active OR a text box is selected */}
       {showTextBoxControls && (
-        <div className="flex items-center gap-1.5 px-2 py-1 bg-white rounded-lg border border-amber-200 shadow-sm flex-wrap">
+        // data-text-style-controls: clicking these while typing keeps the text open
+        // (anything else — Save, Undo, another tool — finishes the text first)
+        <div data-text-style-controls className="flex items-center gap-1.5 px-2 py-1 bg-white rounded-lg border border-amber-200 shadow-sm flex-wrap">
           <span className="text-sm text-amber-700 font-medium hidden sm:block">
             {hasSelectedTextBox && activeTool !== 'textbox' ? 'Selected text:' : 'Font:'}
           </span>
@@ -469,7 +491,7 @@ export default function AnnotationToolbar({
       )}
 
       {showPenColors && (
-        <div className="flex items-center gap-1" role="group" aria-label="Drawing color">
+        <div data-text-style-controls className="flex items-center gap-1" role="group" aria-label="Drawing color">
           <span className="text-sm text-amber-700 font-medium hidden sm:block mr-0.5">Color:</span>
           {PEN_COLORS.map(c => (
             <button key={c.value} onClick={() => onColorChange(c.value)}

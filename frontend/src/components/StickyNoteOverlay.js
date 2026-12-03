@@ -20,6 +20,9 @@ export default function StickyNoteOverlay({
   interactionDisabled, // disable pointer events when another tool is active
   openForEdit,         // if true, open popup in edit mode immediately (controlled by parent)
   onOpenHandled,       // called after we've opened, so parent can reset the flag
+  isSelected,          // selected (Select tool click): Ctrl+C / X / Delete apply
+  onSelect,
+  onContextMenu,       // (event) => void — right-click menu
 }) {
   const [popupVisible, setPopupVisible] = useState(false);
   const [isEditingNote, setIsEditingNote] = useState(false);
@@ -60,6 +63,7 @@ export default function StickyNoteOverlay({
 
   // ── Drag to move ──────────────────────────────────────────────────
   const handleIconMouseDown = useCallback((e) => {
+    if (e.button !== 0) return;   // right-click → context menu only
     if (eraserActive) { onDelete(); return; }
     e.preventDefault();
     e.stopPropagation();
@@ -87,13 +91,15 @@ export default function StickyNoteOverlay({
         const dx = (upEvt.clientX - startMouseX) / scale;
         const dy = (upEvt.clientY - startMouseY) / scale;
         onUpdate({ x: startAnnX + dx, y: startAnnY + dy });
+      } else if (onSelect) {
+        onSelect();   // plain click selects it
       }
       isDraggingRef.current = false;
     };
 
     window.addEventListener('mousemove', onMouseMove);
     window.addEventListener('mouseup',   onMouseUp);
-  }, [eraserActive, onDelete, onUpdate, scale, ann.x, ann.y]);
+  }, [eraserActive, onDelete, onUpdate, onSelect, scale, ann.x, ann.y]);
 
   // Show popup to the left if icon is near right side of page
   const popupOnLeft = ann.x * scale > 280;
@@ -108,6 +114,13 @@ export default function StickyNoteOverlay({
         width: ICON_SIZE,
         height: ICON_SIZE,
         pointerEvents: interactionDisabled ? 'none' : 'auto',
+      }}
+      onClick={e => e.stopPropagation()}
+      onContextMenu={e => {
+        if (eraserActive || !onContextMenu) return;
+        e.preventDefault(); e.stopPropagation();
+        if (onSelect) onSelect();
+        onContextMenu(e);
       }}
     >
       {/* ── Icon button ── */}
@@ -124,7 +137,7 @@ export default function StickyNoteOverlay({
         className={`w-full h-full flex items-center justify-center rounded transition-colors ${
           eraserActive
             ? 'bg-red-100 ring-1 ring-red-400 cursor-crosshair'
-            : 'hover:bg-amber-100 cursor-grab active:cursor-grabbing'
+            : `hover:bg-amber-100 cursor-grab active:cursor-grabbing ${isSelected ? 'ring-2 ring-blue-500 bg-amber-50' : ''}`
         }`}
         style={{ fontSize: 16, lineHeight: 1 }}
       >
