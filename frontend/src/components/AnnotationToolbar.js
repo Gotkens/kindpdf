@@ -103,7 +103,7 @@ function FontFamilyDropdown({ value, onChange, fonts }) {
         aria-haspopup="listbox"
         aria-expanded={open}
         className="flex items-center gap-1 border border-gray-200 rounded px-2 py-0.5 bg-white hover:bg-gray-50 focus:outline-none focus:ring-1 focus:ring-blue-400 text-gray-700 min-w-[110px] justify-between"
-        style={{ fontSize: 13 }}
+        style={{ fontSize: 14 }}
       >
         <span style={{ fontFamily: cssCurrent, fontSize: 14 }}>{current.label}</span>
         <svg className="w-3 h-3 text-gray-400 flex-shrink-0 ml-1" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
@@ -217,7 +217,7 @@ export default function AnnotationToolbar({
     <div className="bg-amber-50 border-b border-amber-200 px-3 py-1.5 flex items-center gap-1 flex-wrap shadow-sm">
 
       {/* ── Section label ── */}
-      <span className="text-xs font-bold text-amber-700 uppercase tracking-wider mr-1 hidden lg:block">
+      <span className="text-sm font-bold text-amber-700 uppercase tracking-wider mr-1 hidden lg:block">
         Annotate
       </span>
       <div className="w-px h-5 bg-amber-300 mx-1 hidden lg:block" aria-hidden="true" />
@@ -317,18 +317,18 @@ export default function AnnotationToolbar({
       {/* Pen size slider */}
       {activeTool === 'pen' && (
         <div className="flex items-center gap-1.5 px-2 py-1 bg-white rounded-lg border border-amber-200 shadow-sm">
-          <span className="text-xs text-amber-700 font-medium hidden sm:block">Size:</span>
+          <span className="text-sm text-amber-700 font-medium hidden sm:block">Size:</span>
           <input type="range" min="1" max="20" value={penSize}
             onChange={e => onPenSizeChange(Number(e.target.value))}
             className="w-16 accent-blue-600" title="Adjust pen line thickness" aria-label="Pen size" />
-          <span className="text-xs font-medium text-gray-600 w-5 text-center">{penSize}</span>
+          <span className="text-sm font-medium text-gray-600 w-5 text-center">{penSize}</span>
         </div>
       )}
 
       {/* Font family + size + bold + underline — visible when Add Text tool is active OR a text box is selected */}
       {showTextBoxControls && (
         <div className="flex items-center gap-1.5 px-2 py-1 bg-white rounded-lg border border-amber-200 shadow-sm flex-wrap">
-          <span className="text-xs text-amber-700 font-medium hidden sm:block">
+          <span className="text-sm text-amber-700 font-medium hidden sm:block">
             {hasSelectedTextBox && activeTool !== 'textbox' ? 'Selected text:' : 'Font:'}
           </span>
           <FontFamilyDropdown
@@ -341,7 +341,7 @@ export default function AnnotationToolbar({
             onChange={e => onTextFontSizeChange(Number(e.target.value))}
             title="Choose the text size in points"
             aria-label="Font size"
-            className="text-xs border border-gray-200 rounded px-1 py-0.5 w-14 bg-white text-gray-700 focus:outline-none focus:ring-1 focus:ring-blue-400"
+            className="text-sm border border-gray-200 rounded px-1 py-0.5 w-20 bg-white text-gray-700 focus:outline-none focus:ring-1 focus:ring-blue-400"
           >
             {FONT_SIZES.map(s => (
               <option key={s} value={s}>{s} pt</option>
@@ -405,13 +405,13 @@ export default function AnnotationToolbar({
           <button onClick={() => onEraserModeChange('brush')}
             title="Removes the entire annotation you click on"
             aria-pressed={eraserMode === 'brush'}
-            className={`px-2 py-1 rounded text-xs font-medium transition-colors ${eraserMode === 'brush' ? 'bg-blue-100 text-blue-700' : 'text-gray-600 hover:bg-gray-100'}`}>
+            className={`px-2 py-1 rounded text-sm font-medium transition-colors ${eraserMode === 'brush' ? 'bg-blue-100 text-blue-700' : 'text-gray-600 hover:bg-gray-100'}`}>
             Whole
           </button>
           <button onClick={() => onEraserModeChange('fine')}
             title="Erases pixels within the circular area — works on highlights, underlines, and drawings. A circle shows the erase area."
             aria-pressed={eraserMode === 'fine'}
-            className={`px-2 py-1 rounded text-xs font-medium transition-colors ${eraserMode === 'fine' ? 'bg-blue-100 text-blue-700' : 'text-gray-600 hover:bg-gray-100'}`}>
+            className={`px-2 py-1 rounded text-sm font-medium transition-colors ${eraserMode === 'fine' ? 'bg-blue-100 text-blue-700' : 'text-gray-600 hover:bg-gray-100'}`}>
             Fine
           </button>
           <div className="w-px h-4 bg-gray-200 mx-0.5" />
@@ -427,7 +427,7 @@ export default function AnnotationToolbar({
 
       {showHighlightColors && (
         <div className="flex items-center gap-1" role="group" aria-label="Highlight color">
-          <span className="text-xs text-amber-700 font-medium hidden sm:block mr-0.5">Color:</span>
+          <span className="text-sm text-amber-700 font-medium hidden sm:block mr-0.5">Color:</span>
           {HIGHLIGHT_COLORS.map(c => (
             <button key={c.value} onClick={() => onColorChange(c.value)}
               title={`${c.name} highlight`} aria-label={`${c.name} highlight`} aria-pressed={activeColor === c.value}
@@ -449,7 +449,7 @@ export default function AnnotationToolbar({
 
       {showLineColors && (
         <div className="flex items-center gap-1" role="group" aria-label="Line color">
-          <span className="text-xs text-amber-700 font-medium hidden sm:block mr-0.5">Color:</span>
+          <span className="text-sm text-amber-700 font-medium hidden sm:block mr-0.5">Color:</span>
           {LINE_COLORS.map(c => (
             <button key={c.value} onClick={() => onColorChange(c.value)}
               title={c.name} aria-label={`${c.name} line color`} aria-pressed={activeColor === c.value}
@@ -470,7 +470,7 @@ export default function AnnotationToolbar({
 
       {showPenColors && (
         <div className="flex items-center gap-1" role="group" aria-label="Drawing color">
-          <span className="text-xs text-amber-700 font-medium hidden sm:block mr-0.5">Color:</span>
+          <span className="text-sm text-amber-700 font-medium hidden sm:block mr-0.5">Color:</span>
           {PEN_COLORS.map(c => (
             <button key={c.value} onClick={() => onColorChange(c.value)}
               title={c.name} aria-label={`${c.name} color`} aria-pressed={activeColor === c.value}

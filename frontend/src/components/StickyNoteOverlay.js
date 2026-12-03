@@ -145,7 +145,7 @@ export default function StickyNoteOverlay({
         >
           {/* Header */}
           <div className="flex items-center justify-between px-3 py-1.5 bg-amber-100 border-b border-amber-200">
-            <span className="text-xs font-bold text-amber-800 uppercase tracking-wide">
+            <span className="text-sm font-bold text-amber-800 uppercase tracking-wide">
               {isEditingNote ? 'Edit Note' : 'Note'}
             </span>
             <div className="flex items-center gap-1">
@@ -159,7 +159,7 @@ export default function StickyNoteOverlay({
                   }}
                   title="Edit this note"
                   aria-label="Edit note"
-                  className="w-5 h-5 flex items-center justify-center rounded-full text-amber-600 hover:bg-amber-200 transition-colors text-xs"
+                  className="w-5 h-5 flex items-center justify-center rounded-full text-amber-600 hover:bg-amber-200 transition-colors text-sm"
                 >
                   ✏️
                 </button>
@@ -168,7 +168,7 @@ export default function StickyNoteOverlay({
                 onClick={e => { e.stopPropagation(); onDelete(); }}
                 title="Delete this note"
                 aria-label="Delete note"
-                className="w-5 h-5 flex items-center justify-center rounded-full text-amber-600 hover:bg-red-100 hover:text-red-600 transition-colors text-xs"
+                className="w-5 h-5 flex items-center justify-center rounded-full text-amber-600 hover:bg-red-100 hover:text-red-600 transition-colors text-sm"
               >
                 ✕
               </button>
@@ -198,14 +198,14 @@ export default function StickyNoteOverlay({
                     if (trimmed) onUpdate({ text: trimmed });
                     setIsEditingNote(false);
                   }}
-                  className="flex-1 text-xs bg-amber-500 hover:bg-amber-600 text-white rounded py-1 font-medium transition-colors"
+                  className="flex-1 text-sm bg-amber-500 hover:bg-amber-600 text-white rounded py-1 font-medium transition-colors"
                 >
                   ✓ Save
                 </button>
                 <button
                   onMouseDown={e => e.preventDefault()}
                   onClick={e => { e.stopPropagation(); setIsEditingNote(false); }}
-                  className="px-2 text-xs text-gray-500 hover:text-gray-700 rounded hover:bg-gray-100 transition-colors"
+                  className="px-2 text-sm text-gray-500 hover:text-gray-700 rounded hover:bg-gray-100 transition-colors"
                 >
                   Cancel
                 </button>

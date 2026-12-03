@@ -44,6 +44,25 @@ function AccountControls({ currentUser, onSignInClick, onSignOutClick, onMyFiles
     );
   }
 
+  /* Desktop app (home PC): no accounts — just My Files, always available */
+  if (currentUser.desktop) {
+    return (
+      <button
+        onClick={onMyFilesClick}
+        title="View and open your saved PDF files"
+        aria-label="My Files"
+        className="flex items-center gap-1.5 px-3 py-2 rounded-lg text-gray-700 hover:bg-gray-100 transition-colors text-sm font-medium"
+      >
+        {/* Folder icon */}
+        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
+            d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V7z" />
+        </svg>
+        <span>My Files</span>
+      </button>
+    );
+  }
+
   /* Logged-in state: avatar circle + display name + My Files + Sign Out */
   return (
     <div className="flex items-center gap-2">
@@ -53,7 +72,7 @@ function AccountControls({ currentUser, onSignInClick, onSignOutClick, onMyFiles
         aria-hidden="true"
         title={currentUser.email}
       >
-        <span className="text-white text-xs font-bold select-none">
+        <span className="text-white text-sm font-bold select-none">
           {getInitials(currentUser)}
         </span>
       </div>

@@ -43,6 +43,7 @@
 #   POST   /api/auth/google              — stub (501 "coming soon")
 #   POST   /api/auth/apple               — stub (501 "coming soon")
 
+import base64
 import functools
 import io
 import json
@@ -69,13 +70,24 @@ from werkzeug.utils import secure_filename
 
 app = Flask(__name__)
 
+# ── Desktop app settings (set by packaging/kindpdf_desktop.py) ────────────────
+#   KINDPDF_DESKTOP=1      home-PC mode: no sign-in, one local user, My Files always on
+#   KINDPDF_DATA_DIR=...   where uploads/ and the database live (e.g. %LOCALAPPDATA%\KindPDF)
+#   KINDPDF_STATIC_DIR=... folder with the built React app (index.html) to serve
+# None of these are set in development or Docker, so those work exactly as before.
+DESKTOP_MODE = os.environ.get('KINDPDF_DESKTOP') == '1'
+DATA_DIR = os.environ.get('KINDPDF_DATA_DIR', '').strip()
+STATIC_DIR = os.environ.get('KINDPDF_STATIC_DIR', '').strip()
+if DATA_DIR:
+    app.instance_path = os.path.join(DATA_DIR, 'instance')
+
 # supports_credentials=True lets the session cookie travel with cross-origin
 # requests if the frontend is ever served from a different origin. In dev the
 # CRA proxy and in Docker the nginx proxy make everything same-origin anyway.
 CORS(app, supports_credentials=True)
 
 # Folder where uploaded PDFs are temporarily stored
-UPLOAD_FOLDER = os.path.join(os.path.dirname(__file__), 'uploads')
+UPLOAD_FOLDER = os.path.join(DATA_DIR or os.path.dirname(__file__), 'uploads')
 os.makedirs(UPLOAD_FOLDER, exist_ok=True)
 
 
@@ -234,6 +246,39 @@ def unauthorized():
 
 with app.app_context():
     db.create_all()
+
+
+# ── Desktop mode: no sign-in (decided Dec 3, 2026) ───────────────────────────
+# On a home PC there is one person, so KindPDF signs them in automatically as a
+# local user. My Files, Save to My Files etc. then work with no account screens.
+DESKTOP_USER_EMAIL = 'me@this-computer.kindpdf'
+
+# The desktop window asks this before closing, so it can warn about unsaved work.
+DESKTOP_STATE = {'unsaved': False}
+
+
+def _desktop_user():
+    user = User.query.filter_by(email=DESKTOP_USER_EMAIL).first()
+    if user is None:
+        user = User(email=DESKTOP_USER_EMAIL, display_name='Me', password_hash=None)
+        db.session.add(user)
+        db.session.commit()
+    return user
+
+
+@app.before_request
+def _desktop_auto_sign_in():
+    if DESKTOP_MODE and request.path.startswith('/api/') and not current_user.is_authenticated:
+        login_user(_desktop_user(), remember=True)
+
+
+@app.route('/api/desktop/unsaved', methods=['POST'])
+def desktop_unsaved():
+    """The app reports whether the open file has unsaved changes (desktop only)."""
+    if not DESKTOP_MODE:
+        return jsonify({'error': 'Not available.'}), 404
+    DESKTOP_STATE['unsaved'] = bool((request.get_json(silent=True) or {}).get('unsaved'))
+    return jsonify({'ok': True})
 
 
 ALLOWED_EXTENSIONS = {'pdf'}
@@ -635,6 +680,89 @@ _TEXTBOX_STYLE_PREFIX = 'kindpdf-style:'
 _STRIKE_TOP_TRIM = 0.378
 _STRIKE_MARKER = 'kindpdf-strike-v2'
 
+# ── Signatures that can still be moved after saving (Dec 2026) ───────────────
+# Signatures used to be stamped into the page itself, so after saving and
+# reopening they could no longer be moved or resized. They are now saved as a
+# PDF "stamp" annotation marked with _SIGNATURE_MARKER: every PDF reader still
+# shows and prints them, and KindPDF reads the original image back out and turns
+# it into a movable signature again.
+_SIGNATURE_MARKER = 'kindpdf-signature'
+
+# Annotation types KindPDF reads back into the editor (see get_annotations).
+# When a reopened file is saved, these are removed first and rewritten from the
+# editor, so they are never doubled.
+#   0 Text (sticky) · 2 FreeText · 8 Highlight · 9 Underline · 11 StrikeOut · 15 Ink
+_LOADABLE_ANNOT_TYPES = {0: 'sticky', 2: 'textbox', 8: 'highlight', 9: 'underline',
+                         11: 'strikethrough', 15: 'pen'}
+
+# How to draw the signature image so it is upright on a page shown turned by
+# 0/90/180/270 degrees (W, H = the stamp box on the unturned page). Verified by
+# rendering each case in Dec 2026.
+_UPRIGHT_IMAGE_MATRIX = {
+    0:   lambda W, H: f'{W:g} 0 0 {H:g} 0 0',
+    90:  lambda W, H: f'0 {H:g} {-W:g} 0 {W:g} 0',
+    180: lambda W, H: f'{-W:g} 0 0 {-H:g} {W:g} {H:g}',
+    270: lambda W, H: f'0 {-H:g} {W:g} 0 0 {H:g}',
+}
+
+
+def _is_kindpdf_signature(annot):
+    return annot.type[0] == 13 and (annot.info or {}).get('subject', '') == _SIGNATURE_MARKER
+
+
+def _add_signature_stamp(page, view_rect, png_bytes):
+    """
+    Add a signature as a stamp annotation filling `view_rect` (on-screen coordinates).
+
+    PyMuPDF's stamp keeps the image's proportions and ignores page rotation, so the
+    stamp's box and drawing instructions are set directly afterwards: the box is
+    the exact rectangle the user chose, and the image is turned to read upright.
+    """
+    doc = page.parent
+    rect = view_rect * page.derotation_matrix            # unturned page coordinates
+    annot = page.add_stamp_annot(rect, stamp=png_bytes)
+    annot.set_info(subject=_SIGNATURE_MARKER, title='KindPDF')
+    xref = annot.xref
+    annot = None                                         # no more PyMuPDF updates to it
+
+    pdf_rect = (rect * ~page.transformation_matrix).normalize()   # PDF space (y up)
+    doc.xref_set_key(xref, 'Rect', f'[{pdf_rect.x0:g} {pdf_rect.y0:g} {pdf_rect.x1:g} {pdf_rect.y1:g}]')
+    doc.xref_set_key(xref, 'F', '4')                     # print with the page
+
+    ap = int(doc.xref_get_key(xref, 'AP/N')[1].split()[0])
+    image_name = re.search(r'/(\w+)\s+\d+\s+0\s+R', doc.xref_get_key(ap, 'Resources/XObject')[1]).group(1)
+    W, H = rect.width, rect.height
+    doc.xref_set_key(ap, 'BBox', f'[0 0 {W:g} {H:g}]')
+    doc.xref_set_key(ap, 'Matrix', '[1 0 0 1 0 0]')
+    cm = _UPRIGHT_IMAGE_MATRIX.get(page.rotation % 360, _UPRIGHT_IMAGE_MATRIX[0])(W, H)
+    doc.update_stream(ap, f'q {cm} cm /{image_name} Do Q'.encode())
+
+
+def _signature_png(doc, annot):
+    """Return the original signature image (PNG with transparency) of a KindPDF stamp."""
+    ap = doc.xref_get_key(annot.xref, 'AP/N')
+    if ap[0] != 'xref':
+        return None
+    kind, xobjects = doc.xref_get_key(int(ap[1].split()[0]), 'Resources/XObject')
+    for ref in re.findall(r'(\d+) 0 R', xobjects if kind == 'dict' else ''):
+        xref = int(ref)
+        if doc.xref_get_key(xref, 'Subtype')[1] != '/Image':
+            continue
+        pix = fitz.Pixmap(doc, xref)
+        smask = doc.xref_get_key(xref, 'SMask')
+        if smask[0] == 'xref':
+            pix = fitz.Pixmap(pix, fitz.Pixmap(doc, int(smask[1].split()[0])))
+        return pix.tobytes('png')
+    return None
+
+
+def _remove_loaded_annotations(page):
+    """Remove the annotations KindPDF loads into the editor (they are rewritten from it)."""
+    doomed = [a.xref for a in page.annots()
+              if a.type[0] in _LOADABLE_ANNOT_TYPES or _is_kindpdf_signature(a)]
+    for xref in doomed:
+        page.delete_annot(page.load_annot(xref))
+
 
 def _write_annotations(page, page_annotations):
     """
@@ -719,8 +847,7 @@ def _write_annotations(page, page_annotations):
             if data_url and ',' in data_url:
                 x, y = ann.get('x', 0), ann.get('y', 0)
                 rect = fitz.Rect(x, y, x + ann.get('width', 200), y + ann.get('height', 80))
-                page.insert_image(rect * to_pdf, stream=base64.b64decode(data_url.split(',', 1)[1]),
-                                  keep_proportion=False)
+                _add_signature_stamp(page, rect, base64.b64decode(data_url.split(',', 1)[1]))
 
 
 def build_output_doc(data, filename_key='filename'):
@@ -730,6 +857,10 @@ def build_output_doc(data, filename_key='filename'):
       2. extra rotations          (pageRotations: {"origPage": degrees})
       3. annotations              (annotations: {"origPage": [ ... ]})
       4. form field values        (formValues: {"fieldName": value})
+
+    replaceFileAnnotations: true means the editor successfully loaded the file's
+    own annotations, so those are removed before the editor's set is written
+    (otherwise every reopen-and-save doubled them).
 
     Returns (doc, orig_to_new_idx, password) where orig_to_new_idx maps an
     original page number to its 0-based position in the output, and password is
@@ -760,6 +891,10 @@ def build_output_doc(data, filename_key='filename'):
             if new_idx is not None and 0 <= new_idx < doc.page_count:
                 page = doc[new_idx]
                 page.set_rotation((page.rotation + int(rotation)) % 360)
+
+        if data.get('replaceFileAnnotations'):
+            for page in doc:
+                _remove_loaded_annotations(page)
 
         for page_str, page_annotations in annotations.items():
             new_idx = orig_to_new_idx.get(int(page_str))
@@ -868,8 +1003,11 @@ def get_annotations(filename):
 
       PDF Text → sticky · FreeText → textbox · Highlight → highlight
       Underline → underline · StrikeOut → strikethrough · Ink → pen
+      KindPDF signature stamp → signature (movable again)
+    On failure it answers with an error status, so the editor knows the file's
+    annotations were NOT loaded and must not be replaced when saving.
     """
-    TYPE_MAP = {0: 'sticky', 2: 'textbox', 8: 'highlight', 9: 'underline', 11: 'strikethrough', 15: 'pen'}
+    TYPE_MAP = _LOADABLE_ANNOT_TYPES
     loaded = []
     try:
         path = _stored_path(filename)
@@ -881,6 +1019,8 @@ def get_annotations(filename):
             to_view = page.rotation_matrix
             for ann_idx, annot in enumerate(page.annots()):
                 kind = TYPE_MAP.get(annot.type[0])
+                if kind is None and _is_kindpdf_signature(annot):
+                    kind = 'signature'
                 if kind is None:
                     continue
                 info = annot.info or {}
@@ -932,6 +1072,13 @@ def get_annotations(filename):
                             r['h'] = full_h
                     ann_obj['rects'] = rects
 
+                elif kind == 'signature':
+                    png = _signature_png(doc, annot)
+                    if not png:
+                        continue
+                    ann_obj.update(x=shown.x0, y=shown.y0, width=shown.width, height=shown.height,
+                                   dataUrl='data:image/png;base64,' + base64.b64encode(png).decode('ascii'))
+
                 elif kind == 'pen':
                     points = []
                     for stroke in (annot.vertices or []):
@@ -943,11 +1090,11 @@ def get_annotations(filename):
 
                 loaded.append(ann_obj)
         doc.close()
-    except UserFacingError:
-        return jsonify([])   # e.g. protected file opened without its password
+    except UserFacingError as e:
+        return jsonify({'error': e.message}), e.status   # e.g. protected file without its password
     except Exception:
         app.logger.warning('KindPDF: could not read annotations from %s', filename, exc_info=True)
-        return jsonify([])
+        return jsonify({'error': 'Saved notes could not be read.'}), 500
     return jsonify(loaded)
 
 
@@ -1672,10 +1819,13 @@ def logout():
 
 @app.route('/api/auth/me', methods=['GET'])
 def me():
-    """Always 200 so the frontend can call it on every page load without errors."""
+    """
+    Always 200 so the frontend can call it on every page load without errors.
+    `desktop: true` tells the app to hide Sign In / Sign Out (desktop mode).
+    """
     if current_user.is_authenticated:
-        return jsonify(current_user.to_public_dict())
-    return jsonify({'user_id': None})
+        return jsonify({**current_user.to_public_dict(), 'desktop': DESKTOP_MODE})
+    return jsonify({'user_id': None, 'desktop': DESKTOP_MODE})
 
 
 @app.route('/api/auth/google', methods=['POST'])
@@ -1686,6 +1836,29 @@ def auth_google():
 @app.route('/api/auth/apple', methods=['POST'])
 def auth_apple():
     return jsonify({'error': 'Sign in with Apple is coming soon. For now, please use your email address.'}), 501
+
+
+# ── Serving the built React app (desktop .exe) ───────────────────────────────
+# In development the React dev server (port 3000) shows the screens, and in
+# Docker nginx does. The desktop app has neither, so Flask serves the build
+# itself — one address for screens and /api, no second server to fail.
+if STATIC_DIR:
+    app.static_folder = os.path.join(STATIC_DIR, 'static')   # /static/js/main.<hash>.js etc.
+
+    @app.route('/', defaults={'path': ''})
+    @app.route('/<path:path>')
+    def serve_app(path):
+        if path.startswith('api/'):
+            return jsonify({'error': 'Not found.'}), 404
+        full = os.path.join(STATIC_DIR, path)
+        if path and os.path.isfile(full):
+            response = send_from_directory(STATIC_DIR, path)
+        else:
+            response = send_from_directory(STATIC_DIR, 'index.html')
+            path = 'index.html'
+        if path in ('index.html', 'sw.js', 'manifest.json'):
+            response.headers['Cache-Control'] = 'no-cache'
+        return response
 
 
 if __name__ == '__main__':

@@ -69,6 +69,21 @@ Fixed and tested (33 automated backend checks + 24 automated browser checks, all
 
 ---
 
+## ✅ Progress update — Dec 3, 2026 (session 11)
+
+| ID / item | Status |
+|---|---|
+| §2 .exe rebuild | **Build file written** (`build_exe.bat`, `packaging/`): own window via pywebview/WebView2, Waitress on 127.0.0.1, Flask serves the React build, data in `%LOCALAPPDATA%\KindPDF`, single instance, close warning for unsaved work, browser fallback, log + plain-English errors, PyInstaller folder build, Desktop + Start menu shortcuts. Verified in the cloud (Linux build + launcher tests); **first Windows build pending**. Details in CLAUDE.md → "Desktop App". |
+| Desktop mode | No sign-in on a home PC: one local user signed in automatically, My Files always on (`KINDPDF_DESKTOP=1`). |
+| Signature round-trip (known issue) | **Fixed.** Signatures are saved as KindPDF stamp annotations and reopen movable; upright on turned pages; survive merge. 30 checks. |
+| Signature look (request) | See-through background, very light KindPDF watermark, optional "Digitally signed on DD-MMM-YYYY". |
+| **New bug found + fixed** | Re-saving a reopened file doubled its notes/highlights/drawings. Saving now replaces the annotations the editor loaded (`replaceFileAnnotations`), and `/api/annotations` answers with an error status on failure so a failed load can never wipe them. |
+| F-16 (text size) | **Fixed with a 14px minimum** (owner lowered the rule from 16px). All UI text checked; sidebar slightly wider. F-17 (icon-only label on phones) still open. |
+
+**Next up:** first Windows build + test; then F-10 (touch) or F-21/B-16 refactor with D-05 tests.
+
+---
+
 ## 0. Executive summary
 
 | Area | Status |
@@ -495,6 +510,6 @@ Why wait:
 | 4 ✅ | F-22, F-23, F-06, F-07, F-08, F-15, F-13 (+ F-24, F-25, F-26, B-09) | Sign in from the home screen, Italic, usability bugs, Save to My Files |
 | 5–6 | F-09 ✅, F-10 | Performance ✅ and touch support (biggest jobs) |
 | 7 | F-21, B-16, D-05 | Refactor plus tests, so future work is safer |
-| 8 | §2 checklist | Rebuild the `.exe` properly |
+| 8 🔶 | §2 checklist | Rebuild the `.exe` properly — build file done Dec 3; first Windows build pending |
 | 9–11 | §6b Edit Text | New feature, built once the code is split up and the output pipeline exists |
-| Before launch | B-04 ✅, B-05, B-06, B-14, D-01, D-02 ✅, D-03, D-04, F-16, F-17, F-18 ✅ | Security and polish |
+| Before launch | B-04 ✅, B-05, B-06, B-14, D-01, D-02 ✅, D-03, D-04, F-16 ✅ (14px), F-17, F-18 ✅ | Security and polish |

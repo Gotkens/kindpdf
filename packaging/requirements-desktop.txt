@@ -1,0 +1,6 @@
+# Extra packages for building the Windows desktop app (KindPDF.exe).
+# Installed by build_exe.bat into packaging\venv, together with backend\requirements.txt.
+# Verified Dec 2026: all have Windows builds for Python 3.14.
+pywebview>=6.2,<7        # KindPDF's own window (uses Microsoft Edge WebView2, built into Windows)
+waitress>=3.0,<4         # production web server for the backend
+pyinstaller>=6.22,<7     # turns it all into KindPDF.exe

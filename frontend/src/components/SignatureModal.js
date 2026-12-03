@@ -37,6 +37,122 @@ const DRAW_CANVAS_HEIGHT = 180;
 // Main component
 // ─────────────────────────────────────────────────────────────────────────────
 
+// ── Signature finishing (Dec 2026) ─────────────────────────────────────────────
+// Every signature gets:
+//   • a see-through background, so it sits on the signature line like real ink
+//     (near-white pixels from the drawing pad, typed canvas or a scanned photo
+//     become transparent), trimmed to the ink with a little breathing room;
+//   • a very light KindPDF watermark (logo mark + name) behind the ink;
+//   • optionally "Digitally signed on 03-Dec-2026" under a hairline.
+// The result is one transparent PNG, drawn at 2× for crisp printing.
+
+const SIG_W        = 640;      // output width in pixels
+const SIG_INK_MAX_H = 170;     // tallest the ink may be
+const KINDPDF_BLUE = '#2563eb';
+const SIG_FONT     = '"Segoe UI", "Helvetica Neue", Arial, sans-serif';
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+export function formatSignedDate(date) {
+  const dd = String(date.getDate()).padStart(2, '0');
+  return `Digitally signed on ${dd}-${MONTHS[date.getMonth()]}-${date.getFullYear()}`;
+}
+
+// Rounded rectangle path (ctx.roundRect isn't in every browser yet).
+function roundedRect(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+export function composeSignature(img, dateLine) {
+  // 1. Copy the ink, make the paper see-through and find the ink's edges.
+  const src = document.createElement('canvas');
+  src.width = img.naturalWidth || img.width;
+  src.height = img.naturalHeight || img.height;
+  const sctx = src.getContext('2d');
+  sctx.drawImage(img, 0, 0);
+  const pixels = sctx.getImageData(0, 0, src.width, src.height);
+  const px = pixels.data;
+  let x0 = src.width, y0 = src.height, x1 = -1, y1 = -1;
+  for (let i = 0; i < px.length; i += 4) {
+    const light = Math.min(px[i], px[i + 1], px[i + 2]);
+    if (light >= 235) px[i + 3] = 0;                                   // paper
+    else if (light > 200) px[i + 3] = Math.round(px[i + 3] * (235 - light) / 35); // soft edge
+    if (px[i + 3] > 24) {
+      const p = i / 4, x = p % src.width, y = (p - x) / src.width;
+      if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+    }
+  }
+  sctx.putImageData(pixels, 0, 0);
+  if (x1 < 0) { x0 = 0; y0 = 0; x1 = src.width - 1; y1 = src.height - 1; }  // nothing found: keep all
+  const pad = 6;
+  x0 = Math.max(0, x0 - pad); y0 = Math.max(0, y0 - pad);
+  x1 = Math.min(src.width - 1, x1 + pad); y1 = Math.min(src.height - 1, y1 + pad);
+  const inkW = x1 - x0 + 1, inkH = y1 - y0 + 1;
+
+  // 2. Size the ink to fit the signature area.
+  const scale = Math.min((SIG_W - 64) / inkW, SIG_INK_MAX_H / inkH, 3);
+  const dw = inkW * scale, dh = inkH * scale;
+  const top = 18;
+  const areaH = Math.max(dh, 120);                 // room for the watermark behind short ink
+  const dateBlock = dateLine ? 66 : 0;
+  const out = document.createElement('canvas');
+  out.width = SIG_W;
+  out.height = Math.round(top + areaH + dateBlock + 18);
+  const ctx = out.getContext('2d');
+
+  // 3. Watermark: KindPDF logo mark + name, very light, centred behind the ink.
+  const wmSize = Math.round(Math.min(areaH * 0.46, 78));
+  ctx.font = `700 ${wmSize}px ${SIG_FONT}`;
+  const textW = ctx.measureText('KindPDF').width;
+  const mark = Math.round(wmSize * 1.05);
+  const gap = Math.round(wmSize * 0.28);
+  const startX = (SIG_W - (mark + gap + textW)) / 2;
+  const midY = top + areaH / 2;
+  ctx.save();
+  ctx.globalAlpha = 0.085;
+  ctx.fillStyle = KINDPDF_BLUE;
+  roundedRect(ctx, startX, midY - mark / 2, mark, mark, mark * 0.24);
+  ctx.fill();
+  // cut the "K" out of the mark, like the app icon
+  ctx.globalCompositeOperation = 'destination-out';
+  ctx.globalAlpha = 1;
+  ctx.font = `800 ${Math.round(mark * 0.62)}px ${SIG_FONT}`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('K', startX + mark / 2, midY + mark * 0.03);
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.globalAlpha = 0.085;
+  ctx.font = `700 ${wmSize}px ${SIG_FONT}`;
+  ctx.textAlign = 'left';
+  ctx.fillText('KindPDF', startX + mark + gap, midY + wmSize * 0.04);
+  ctx.restore();
+
+  // 4. The ink, centred on top.
+  ctx.drawImage(src, x0, y0, inkW, inkH, (SIG_W - dw) / 2, top + (areaH - dh) / 2, dw, dh);
+
+  // 5. Optional date line under a soft hairline.
+  if (dateLine) {
+    const lineY = top + areaH + 14;
+    ctx.strokeStyle = 'rgba(37, 99, 235, 0.35)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(SIG_W * 0.1, lineY);
+    ctx.lineTo(SIG_W * 0.9, lineY);
+    ctx.stroke();
+    ctx.fillStyle = '#374151';
+    ctx.font = `500 28px ${SIG_FONT}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    ctx.fillText(dateLine, SIG_W / 2, lineY + 12);
+  }
+  return out.toDataURL('image/png');
+}
+
 export default function SignatureModal({ onComplete, onCancel }) {
   const [step, setStep]       = useState(1);   // 1, 2, or 3
   const [method, setMethod]   = useState(null); // 'draw' | 'type' | 'upload'
@@ -68,7 +184,7 @@ export default function SignatureModal({ onComplete, onCancel }) {
   // ── Initialise date string once ────────────────────────────────────────────
   useEffect(() => {
     const now = new Date();
-    setDateText(now.toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' }));
+    setDateText(formatSignedDate(now));
   }, []);
 
   // ── Load Google Fonts ───────────────────────────────────────────────────────
@@ -196,37 +312,8 @@ export default function SignatureModal({ onComplete, onCancel }) {
 
   const buildPreview = useCallback((sourceDataUrl) => {
     if (!sourceDataUrl) return;
-
-    if (!includeDate) {
-      setPreviewDataUrl(sourceDataUrl);
-      return;
-    }
-
-    // Composite: signature image + date text line below it
     const sigImg = new Image();
-    sigImg.onload = () => {
-      const pad        = 10;
-      const dateFontSz = 18;
-      const totalH     = sigImg.height + dateFontSz + pad * 2;
-
-      const canvas = document.createElement('canvas');
-      canvas.width  = sigImg.width;
-      canvas.height = totalH;
-
-      const ctx = canvas.getContext('2d');
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-      ctx.drawImage(sigImg, 0, 0);
-
-      ctx.fillStyle    = '#444444';
-      ctx.font         = `${dateFontSz}px Arial, sans-serif`;
-      ctx.textAlign    = 'center';
-      ctx.textBaseline = 'top';
-      ctx.fillText(dateText, canvas.width / 2, sigImg.height + pad);
-
-      setPreviewDataUrl(canvas.toDataURL('image/png'));
-    };
+    sigImg.onload = () => setPreviewDataUrl(composeSignature(sigImg, includeDate ? dateText : ''));
     sigImg.src = sourceDataUrl;
   }, [includeDate, dateText]);
 
@@ -263,7 +350,9 @@ export default function SignatureModal({ onComplete, onCancel }) {
     // the user can always resize with the corner handles after placement.
     const img = new Image();
     img.onload = () => {
-      const defaultWidth  = 150; // PDF points (~2 inches on a letter-size page)
+      // 200 pt (~2.8 inches on a letter page) keeps the date line readable;
+      // the user can resize with the corner handles after placing it.
+      const defaultWidth  = 200;
       const aspect        = img.naturalHeight / img.naturalWidth;
       const defaultHeight = Math.round(defaultWidth * aspect);
       onComplete({ dataUrl: previewDataUrl, width: defaultWidth, height: defaultHeight });
@@ -311,7 +400,7 @@ export default function SignatureModal({ onComplete, onCancel }) {
                 <div className={`flex items-center gap-1.5 text-sm font-medium ${
                   n === step ? 'text-blue-600' : n < step ? 'text-green-600' : 'text-gray-300'
                 }`}>
-                  <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${
+                  <div className={`w-6 h-6 rounded-full flex items-center justify-center text-sm font-bold ${
                     n === step ? 'bg-blue-600 text-white' :
                     n < step  ? 'bg-green-500 text-white' : 'bg-gray-200 text-gray-400'
                   }`}>

@@ -65,13 +65,30 @@ function App() {
       .then((r) => r.json())
       .then((data) => {
         if (data.user_id) {
-          setCurrentUser({ email: data.email, display_name: data.display_name });
+          // desktop: true = the home-PC app. There is no sign-in there; the
+          // backend signs in one local user automatically (AccountControls then
+          // shows only My Files).
+          setCurrentUser({ email: data.email, display_name: data.display_name, desktop: !!data.desktop });
         }
       })
       .catch(() => {
         // Network error on startup — ignore; user will just be logged out
       });
   }, []);
+
+  // ── Desktop app: tell the window whether there are unsaved changes ────────
+  // The desktop window can't show the browser's "Leave site?" warning, so it
+  // asks the backend instead when the user clicks the window's X.
+  const isDesktop = !!(currentUser && currentUser.desktop);
+  useEffect(() => {
+    if (!isDesktop) return;
+    fetch('/api/desktop/unsaved', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ unsaved: !!(pdfFile && viewerDirty) }),
+    }).catch(() => {});
+  }, [isDesktop, pdfFile, viewerDirty]);
 
   // ── PWA install prompt listener ───────────────────────────────────────────
   useEffect(() => {

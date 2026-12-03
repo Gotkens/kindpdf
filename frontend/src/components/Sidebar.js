@@ -266,7 +266,7 @@ function Sidebar({
         bg-gray-100 border-r border-gray-200 overflow-y-auto flex-shrink-0
         hidden md:flex flex-col
         transition-all duration-200
-        ${pageManagementMode ? 'w-48' : 'w-40'}
+        ${pageManagementMode ? 'w-56' : 'w-44'}
       `}
       aria-label="Page thumbnails and management"
       onDragOver={handleSidebarDragOver}
@@ -284,12 +284,12 @@ function Sidebar({
           aria-pressed={pageManagementMode}
           className={`
             w-full flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg
-            text-xs font-medium transition-colors
+            text-sm font-medium transition-colors
             ${pageManagementMode
               ? 'bg-blue-600 text-white hover:bg-blue-700'
               : 'bg-white text-gray-600 border border-gray-300 hover:bg-gray-50'}
           `}
-          style={{ fontSize: '12px', minHeight: '32px' }}
+          style={{ fontSize: '14px', minHeight: '32px' }}
         >
           {pageManagementMode ? '✓ Done Editing' : '📄 Organize Pages'}
         </button>
@@ -304,7 +304,7 @@ function Sidebar({
                 disabled={!canPageUndo}
                 title="Undo the last page change"
                 className="flex-1 flex items-center justify-center gap-0.5 px-1 py-1 rounded bg-white border border-gray-300 text-gray-600 hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-                style={{ fontSize: '11px', minHeight: '26px' }}
+                style={{ fontSize: '14px', minHeight: '26px' }}
               >
                 ↩ Undo
               </button>
@@ -313,7 +313,7 @@ function Sidebar({
                 disabled={!canPageRedo}
                 title="Redo the last undone page change"
                 className="flex-1 flex items-center justify-center gap-0.5 px-1 py-1 rounded bg-white border border-gray-300 text-gray-600 hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-                style={{ fontSize: '11px', minHeight: '26px' }}
+                style={{ fontSize: '14px', minHeight: '26px' }}
               >
                 ↪ Redo
               </button>
@@ -324,7 +324,7 @@ function Sidebar({
               onClick={onMergePdf}
               title="Insert pages from another PDF into this document"
               className="w-full flex items-center justify-center gap-1 px-2 py-1 rounded bg-white border border-gray-300 text-gray-600 hover:bg-blue-50 hover:border-blue-300 hover:text-blue-700 transition-colors"
-              style={{ fontSize: '11px', minHeight: '26px' }}
+              style={{ fontSize: '14px', minHeight: '26px' }}
             >
               📎 Insert Another PDF
             </button>
@@ -335,7 +335,7 @@ function Sidebar({
                 onClick={onExtractPages}
                 title={`Save the ${selectedPages.size} selected page${selectedPages.size !== 1 ? 's' : ''} as a new PDF`}
                 className="w-full flex items-center justify-center gap-1 px-2 py-1 rounded bg-green-600 text-white hover:bg-green-700 transition-colors font-medium"
-                style={{ fontSize: '11px', minHeight: '26px' }}
+                style={{ fontSize: '14px', minHeight: '26px' }}
               >
                 📥 Save {selectedPages.size} Page{selectedPages.size !== 1 ? 's' : ''} as New File
               </button>
@@ -343,7 +343,7 @@ function Sidebar({
 
             {/* Group-drag hint when multiple pages selected */}
             {hasSelection && selectedPages.size > 1 && (
-              <p className="text-center text-blue-600 leading-tight px-1" style={{ fontSize: '10px' }}>
+              <p className="text-center text-blue-600 leading-tight px-1" style={{ fontSize: '14px' }}>
                 Drag any selected page to move all {selectedPages.size} together
               </p>
             )}
@@ -385,24 +385,24 @@ function Sidebar({
               {/* ── DELETE CONFIRMATION OVERLAY ── */}
               {isConfirming && (
                 <div className="p-2 bg-red-50 rounded-lg border border-red-200 flex flex-col gap-1.5">
-                  <p className="text-center text-gray-800 font-medium leading-tight" style={{ fontSize: '12px' }}>
+                  <p className="text-center text-gray-800 font-medium leading-tight" style={{ fontSize: '14px' }}>
                     Remove page {displayIdx}?
                   </p>
-                  <p className="text-center text-gray-500 leading-tight" style={{ fontSize: '11px' }}>
+                  <p className="text-center text-gray-500 leading-tight" style={{ fontSize: '14px' }}>
                     You can undo before saving.
                   </p>
                   <div className="flex gap-1">
                     <button
                       onClick={handleCancelDelete}
                       className="flex-1 flex items-center justify-center gap-0.5 py-1 rounded border border-gray-300 bg-white text-gray-700 hover:bg-gray-100 font-medium"
-                      style={{ fontSize: '11px' }}
+                      style={{ fontSize: '14px' }}
                     >
                       ✕ Keep
                     </button>
                     <button
                       onClick={handleConfirmDelete}
                       className="flex-1 flex items-center justify-center gap-0.5 py-1 rounded bg-red-600 text-white hover:bg-red-700 font-medium"
-                      style={{ fontSize: '11px' }}
+                      style={{ fontSize: '14px' }}
                     >
                       🗑️ Remove
                     </button>
@@ -433,7 +433,7 @@ function Sidebar({
                       style={{ width: '72px' }}
                     >
                       {/* Drag indicator */}
-                      <span className="text-gray-400 select-none" style={{ fontSize: '9px', letterSpacing: '2px' }}>⠿ drag</span>
+                      <span className="text-gray-400 select-none" style={{ fontSize: '14px', letterSpacing: '2px' }}>⠿ drag</span>
 
                       {/* Thumbnail image */}
                       {thumb ? (
@@ -457,12 +457,12 @@ function Sidebar({
                       <div className="flex items-center gap-0.5">
                         <span
                           className={`font-medium ${isCurrentPage ? 'text-blue-600' : 'text-gray-500'}`}
-                          style={{ fontSize: '11px' }}
+                          style={{ fontSize: '14px' }}
                         >
                           {displayIdx}
                         </span>
                         {additionalRot !== 0 && (
-                          <span className="text-amber-600" style={{ fontSize: '9px' }} title={`Rotated ${additionalRot}° extra`}>
+                          <span className="text-amber-600" style={{ fontSize: '14px' }} title={`Rotated ${additionalRot}° extra`}>
                             +{additionalRot}°
                           </span>
                         )}
@@ -481,9 +481,9 @@ function Sidebar({
                             ? 'bg-green-100 border-green-400 text-green-800'
                             : 'bg-white border-gray-300 text-gray-600 hover:bg-gray-50'}
                         `}
-                        style={{ fontSize: '10px', minHeight: '24px' }}
+                        style={{ fontSize: '14px', minHeight: '24px' }}
                       >
-                        <span style={{ fontSize: '12px' }}>{isSelected ? '☑' : '☐'}</span>
+                        <span style={{ fontSize: '14px' }}>{isSelected ? '☑' : '☐'}</span>
                         <span>{isSelected ? 'Selected' : 'Select'}</span>
                       </button>
 
@@ -492,7 +492,7 @@ function Sidebar({
                         onClick={e => { e.stopPropagation(); onRotatePage(origPageNum, 'left'); }}
                         title="Rotate this page 90° counter-clockwise"
                         className="w-full flex items-center gap-1 px-1.5 py-1 rounded border border-gray-300 bg-white text-gray-600 hover:bg-amber-50 hover:border-amber-300 hover:text-amber-700 transition-colors"
-                        style={{ fontSize: '10px', minHeight: '24px' }}
+                        style={{ fontSize: '14px', minHeight: '24px' }}
                       >
                         ↺ <span>Left</span>
                       </button>
@@ -502,7 +502,7 @@ function Sidebar({
                         onClick={e => { e.stopPropagation(); onRotatePage(origPageNum, 'right'); }}
                         title="Rotate this page 90° clockwise"
                         className="w-full flex items-center gap-1 px-1.5 py-1 rounded border border-gray-300 bg-white text-gray-600 hover:bg-amber-50 hover:border-amber-300 hover:text-amber-700 transition-colors"
-                        style={{ fontSize: '10px', minHeight: '24px' }}
+                        style={{ fontSize: '14px', minHeight: '24px' }}
                       >
                         ↻ <span>Right</span>
                       </button>
@@ -513,7 +513,7 @@ function Sidebar({
                         disabled={totalDisplayPages <= 1}
                         title={totalDisplayPages <= 1 ? 'Cannot remove the only page' : `Remove page ${displayIdx}`}
                         className="w-full flex items-center gap-1 px-1.5 py-1 rounded border border-gray-300 bg-white text-gray-500 hover:bg-red-50 hover:border-red-300 hover:text-red-600 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
-                        style={{ fontSize: '10px', minHeight: '24px' }}
+                        style={{ fontSize: '14px', minHeight: '24px' }}
                       >
                         🗑️ <span>Remove</span>
                       </button>
@@ -549,7 +549,7 @@ function Sidebar({
                       </div>
                     )}
                     <span
-                      className={`text-xs font-medium ${isCurrentPage ? 'text-blue-600' : 'text-gray-500'}`}
+                      className={`text-sm font-medium ${isCurrentPage ? 'text-blue-600' : 'text-gray-500'}`}
                     >
                       {displayIdx}
                     </span>
@@ -564,7 +564,7 @@ function Sidebar({
         {Object.keys(thumbnailCache).length < (pdfDoc?.numPages ?? 0) && (
           <div className="flex flex-col items-center gap-2 py-3 text-gray-400">
             <div className="w-5 h-5 border-2 border-gray-400 border-t-transparent rounded-full animate-spin" />
-            <span style={{ fontSize: '11px' }}>Loading pages…</span>
+            <span style={{ fontSize: '14px' }}>Loading pages…</span>
           </div>
         )}
       </div>
@@ -572,7 +572,7 @@ function Sidebar({
       {/* ── Footer: total page count ─────────────────────────────────── */}
       <div
         className="sticky bottom-0 bg-gray-100 border-t border-gray-200 px-2 py-1.5 text-center text-gray-400"
-        style={{ fontSize: '11px' }}
+        style={{ fontSize: '14px' }}
       >
         {totalDisplayPages} page{totalDisplayPages !== 1 ? 's' : ''}
       </div>

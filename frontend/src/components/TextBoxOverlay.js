@@ -227,7 +227,7 @@ export default function TextBoxOverlay({
           <div className="flex gap-1">
             <button
               onMouseDown={e => { e.preventDefault(); commitEdit(); }}
-              className="flex-1 text-xs bg-blue-500 hover:bg-blue-600 text-white rounded py-0.5 font-medium transition-colors shadow-sm"
+              className="flex-1 text-sm bg-blue-500 hover:bg-blue-600 text-white rounded py-0.5 font-medium transition-colors shadow-sm"
             >
               ✓ Done
             </button>
@@ -239,12 +239,12 @@ export default function TextBoxOverlay({
                 setEditText(ann.text || '');
                 if (!ann.text) onDelete();
               }}
-              className="px-2 text-xs text-gray-400 hover:text-gray-600 rounded hover:bg-gray-100 transition-colors"
+              className="px-2 text-sm text-gray-400 hover:text-gray-600 rounded hover:bg-gray-100 transition-colors"
             >
               ✕
             </button>
           </div>
-          <p className="text-gray-400" style={{ fontSize: 10, margin: 0 }}>
+          <p className="text-gray-500" style={{ fontSize: 14, margin: 0 }}>
             Enter to finish · Shift+Enter for new line · Esc to cancel
           </p>
         </div>
@@ -295,7 +295,7 @@ export default function TextBoxOverlay({
               onClick={e => { e.stopPropagation(); onDelete(); }}
               title="Delete this text box"
               aria-label="Delete text box"
-              className="absolute -top-2.5 -right-2.5 w-5 h-5 flex items-center justify-center rounded-full bg-gray-200 hover:bg-red-100 hover:text-red-600 text-gray-500 text-xs shadow transition-colors z-30"
+              className="absolute -top-2.5 -right-2.5 w-5 h-5 flex items-center justify-center rounded-full bg-gray-200 hover:bg-red-100 hover:text-red-600 text-gray-500 text-sm shadow transition-colors z-30"
               style={{ lineHeight: 1 }}
             >
               ✕

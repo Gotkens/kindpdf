@@ -47,3 +47,9 @@ backend/venv_broken/
 commit_message.txt
 move_to_dev.bat
 move_log.txt
+
+# Desktop app build (build_exe.bat)
+packaging/venv/
+packaging/build/
+packaging/dist/
+build_log.txt

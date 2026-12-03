@@ -634,8 +634,10 @@ const [openStickyId, setOpenStickyId] = useState(null);
   // ── Everything the backend needs to rebuild the PDF with the user's edits ──
   // Used by Save, Save to My Files, Print, Lock / Unlock, Extract and Merge,
   // so every output contains the same work (review F-03 / F-04 / F-05 / B-03).
+  const fileAnnotationsLoadedRef = useRef(false);
   const buildSavePayload = useCallback(() => ({
     filename:      activePdfFilename,
+    replaceFileAnnotations: fileAnnotationsLoadedRef.current || undefined,
     displayName:   pdfName || 'document.pdf',
     annotations,
     pageOrder:     pageOrder.length > 0 ? pageOrder : undefined,
@@ -783,6 +785,10 @@ const [openStickyId, setOpenStickyId] = useState(null);
         // or annotations added in Acrobat / Preview). If any come back, seed the
         // annotation history so they appear as fully editable annotations immediately.
         // A fetch failure is silently ignored — the PDF simply opens clean.
+        // fileAnnotationsLoadedRef: true only when the file's own annotations were
+        // read successfully. Saving then replaces them with the editor's copy
+        // instead of adding a second set (they used to double on every re-save).
+        fileAnnotationsLoadedRef.current = false;
         if (activePdfFilename) {
           try {
             const res = await fetch(
@@ -793,6 +799,7 @@ const [openStickyId, setOpenStickyId] = useState(null);
             if (res.ok) {
               const loaded = await res.json();
               if (cancelled) return;
+              if (Array.isArray(loaded)) fileAnnotationsLoadedRef.current = true;
               if (Array.isArray(loaded) && loaded.length > 0) {
                 // Group annotations by 1-based page number to match annotationHistory.present
                 // format: { pageNum: [annotation, annotation, ...] }
@@ -2760,7 +2767,7 @@ else if (activeTool === 'sticky') {
                     }`}>
                       <button
                         onMouseDown={e => { e.preventDefault(); commitActiveInput(); }}
-                        className={`flex-1 text-xs font-semibold py-1 rounded transition-colors ${
+                        className={`flex-1 text-sm font-semibold py-1 rounded transition-colors ${
                           activeInput.type === 'sticky'
                             ? 'bg-amber-500 hover:bg-amber-600 text-white'
                             : 'bg-blue-500 hover:bg-blue-600 text-white'
@@ -2770,12 +2777,12 @@ else if (activeTool === 'sticky') {
                       </button>
                       <button
                         onMouseDown={e => { e.preventDefault(); setActiveInput(null); }}
-                        className="px-2 text-xs text-gray-500 hover:text-red-500 rounded hover:bg-gray-100 transition-colors"
+                        className="px-2 text-sm text-gray-500 hover:text-red-500 rounded hover:bg-gray-100 transition-colors"
                       >
                         Cancel
                       </button>
                     </div>
-                    <p className="text-xs text-gray-400 px-2 pb-1 bg-white">
+                    <p className="text-sm text-gray-400 px-2 pb-1 bg-white">
                       {activeInput.type === 'sticky' ? 'Shift+Enter for new line · Esc to cancel' : 'Enter to place · Esc to cancel'}
                     </p>
                   </div>

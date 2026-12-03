@@ -2,19 +2,27 @@
 
 > This file is read by Claude at the start of every session.
 > Keep it updated. It is the project's memory.
-> Last updated: December 2, 2026 (session 9 — review sessions 1–4 fixed)
+> Last updated: December 3, 2026 (session 11 — desktop app build file, no sign-in at home, movable signatures, 14px text)
 
 ---
 
-## ⚠️ READ FIRST (Dec 2, 2026)
+## ⚠️ READ FIRST (updated Dec 3, 2026)
 
-- On Dec 2, 2026 most files in the local KindPDF folder were found deleted (folders left empty).
-  The project was restored from GitHub (Mar 30) + surviving `frontend/src` and `frontend/public`
-  (April 17), and the Phase 2.1 / 2.2 / session-7 **backend was rebuilt** from this file's notes.
-- A full code review with a prioritized fix list is in **`KindPDF_Code_Review_2026-12-02.md`**
-  (project root and the claude.ai Project). Fix work should follow its IDs (F-xx, B-xx, D-xx).
-- The `.exe` build (done after April 17, never committed) was lost. Rebuild it using §2 of the review.
-- **Push to GitHub at the end of every session.** The GitHub copy was 8 months behind when the loss happened.
+- **The project now lives in `C:\Dev\KindPDF`** (moved out of OneDrive on Dec 2, 2026 — OneDrive
+  and build tools fight over files). The old OneDrive copy was renamed `KindPDF_OLD`; delete it
+  once nothing is missing (mid-December 2026). Work only in `C:\Dev\KindPDF`.
+- Three double-click scripts in the project root do everything (no PowerShell needed):
+  - `start_kindpdf.bat` — start the dev servers (backend :5000 + React :3000) for testing
+  - `save_to_github.bat` — `git add / commit / push`; the commit message comes from
+    `commit_message.txt` (Claude writes it each session; git-ignored); result in `git_log.txt`
+  - `build_exe.bat` — build + install the Windows desktop app (see "Desktop App" below)
+- **Claude's file-copy rule:** when sending files to the PC, write them to a fresh folder first,
+  wait, send, then verify every file on the PC (md5). A file sent right after being written can
+  arrive as its previous version (this caused "reverted" files on Dec 2).
+- The full code review + fix list is **`KindPDF_Code_Review_2026-12-02.md`** (project root and the
+  claude.ai Project). Fix work follows its IDs (F-xx, B-xx, D-xx). Status of each is at its top.
+- Dec 2, 2026 file loss: most files were deleted; restored from GitHub + surviving frontend, backend
+  rebuilt from these notes. **Push to GitHub at the end of every session.**
 
 ---
 
@@ -43,8 +51,10 @@ These apply to EVERY feature. Claude must follow all of these automatically.
    not "Apply redaction."
 3. Confirmation dialog before any action that cannot be undone.
 4. Undo is always available and always visible on screen.
-5. Minimum 16px body text size. High contrast. WCAG AA accessibility
-   compliant.
+5. Minimum **14px** text size everywhere in the UI — labels, buttons, hints,
+   page numbers (lowered from 16px by the owner on Dec 3, 2026; everything was
+   checked to meet it). High contrast. WCAG AA accessibility compliant.
+   (Text the user types into the PDF itself, e.g. text-box font size, is content, not UI.)
 6. Every tool has a tooltip explaining what it does in one plain sentence.
 7. Never show a blank screen to a new user — empty states must guide them.
 8. Success and error messages in plain English. Never show raw error codes.
@@ -74,7 +84,8 @@ help? If no — simplify it.
 | PDF Manipulation | PyMuPDF (fitz) — pinned < 2.0 |
 | Database | PostgreSQL (Docker) / SQLite fallback `backend/instance/kindpdf.db` (dev) |
 | Auth | Flask-Login (Phase 2.1), SSO in Phase 3 |
-| Deployment | Docker + docker-compose |
+| Deployment | Docker + docker-compose (web) · Windows desktop app (below) |
+| Desktop app | pywebview 6 (own window via Microsoft Edge WebView2) + Waitress + PyInstaller 6 (folder build) |
 | Payments | Stripe |
 | License keys | Custom — built into app |
 
@@ -90,6 +101,12 @@ kindpdf/
 │   ├── app.py             # Flask server — all routes, models, auth
 │   ├── Dockerfile         # Python 3.11 slim + Gunicorn container
 │   └── requirements.txt   # Python dependencies (plain UTF-8)
+├── packaging/             # Windows desktop app (Dec 3, 2026)
+│   ├── kindpdf_desktop.py # launcher inside KindPDF.exe (window, server, logging)
+│   ├── kindpdf.spec       # PyInstaller recipe
+│   ├── kindpdf.ico        # app icon
+│   ├── requirements-desktop.txt  # pywebview, waitress, pyinstaller
+│   └── venv/ build/ dist/ # created by build_exe.bat (NOT on GitHub)
 ├── frontend/
 │   ├── node_modules/      # React dependencies (NOT on GitHub)
 │   ├── public/            # index.html, manifest.json, sw.js, icons/
@@ -99,6 +116,8 @@ kindpdf/
 │       ├── App.js         # Root — home vs viewer, auth state, My Files, PWA banner
 │       ├── index.js       # Entry point + service worker registration
 │       ├── index.css      # Tailwind CSS imports
+│       ├── api.js         # apiFetch() — every API call, plain-English errors
+│       ├── rotateAnnotations.js  # keeps annotations on the page when a page is turned (B-09)
 │       └── components/
 │           ├── HomeScreen.js         # Drag and drop upload screen
 │           ├── PDFViewer.js          # Main viewer — manages all state
@@ -114,8 +133,14 @@ kindpdf/
 │           ├── PasswordModal.js      # Lock / unlock PDF
 │           ├── FormOverlay.js        # AcroForm fields (text, checkbox, radio, dropdown)
 │           ├── ButtonOverlay.js      # PDF push-buttons (Print, Submit, etc.)
-│           ├── AuthModal.js          # Sign in / Create account
+│           ├── AuthModal.js          # Sign in / Create account (web version only)
+│           ├── AccountControls.js    # Sign In / My Files / Sign Out (desktop: My Files only)
+│           ├── MessageDialog.js      # Plain-English message box (replaces alert())
+│           ├── UnsavedChangesDialog.js  # "Save your changes first?"
 │           └── MyFilesModal.js       # My Files library
+├── start_kindpdf.bat      # start dev servers
+├── save_to_github.bat     # commit + push (message from commit_message.txt)
+├── build_exe.bat          # build + install KindPDF.exe
 ├── .gitignore
 ├── CLAUDE.md
 ├── KindPDF_Code_Review_2026-12-02.md   # Review + prioritized fix list
@@ -131,106 +156,132 @@ kindpdf/
 **Current Phase:** Phase 2 — Competitive Features (in progress)
 
 Phase 0 ✅ · Phase 1.1–1.7 ✅ · Phase 2.1 (accounts) ✅ · Phase 2.2 (My Files) ✅ · PWA ✅
+**Code review fixes:** sessions 1–4 ✅, plus F-09, B-04, B-09, F-18, D-02, F-26 ✅ (see review file)
+**Desktop .exe:** build file written and tested in the cloud (Dec 3) — **first build on the Windows PC pending**
 **Phase 2 complete:** ☐ No · **Phase 3 complete:** ☐ No
-**Desktop .exe:** ☐ Lost on Dec 2 — must be rebuilt (see review §2)
 
 ---
 
 ## What Is Working Right Now
 
-- ✅ Flask backend runs on port 5000; React frontend on port 3000 (dev)
+- ✅ Flask backend runs on port 5000; React frontend on port 3000 (dev) — `start_kindpdf.bat`
 - ✅ Home screen with drag and drop zone and Choose a File button; plain English errors for wrong file types
 - ✅ PDF opens and renders with PDF.js; continuous scroll; page number updates while scrolling; jump to page
-- ✅ Zoom In / Out / Fit to Screen; zoom persists; editable zoom % (10–400); Ctrl+Scroll zooms the document
-- ✅ Pan / grab-and-drag when no tool is active
-- ✅ Thumbnail sidebar; arrow key navigation; horizontal scroll at high zoom (min-w-max)
-- ✅ Word search with match counter, prev/next, active match orange; Ctrl+F routed to KindPDF search
-- ✅ Loading spinner; plain English error screen if PDF fails to load; mobile responsive layout
-- ✅ Annotation toolbar: Highlight / Underline / Cross Out (browser-style selection, 4 colors + custom), Add Note (sticky), Add Text (font, size, bold, underline), Draw (pen), Erase (Whole / Fine with circle cursor)
+- ✅ **Big PDFs:** only pages within ~2 screens are drawn; far pages free their memory; correct-size placeholders (F-09). 300 pages ≈ 16 megapixels of canvas instead of ~2,400
+- ✅ Zoom In / Out / Fit to Screen (widest page); editable zoom % (10–400); Ctrl+Scroll zooms the document
+- ✅ Pan / grab-and-drag when no tool is active (no longer blocks clicks on form fields — F-26)
+- ✅ Thumbnail sidebar (thumbnails load in batches); arrow keys follow on-screen page order
+- ✅ Word search with match counter, prev/next, active match orange; works on pages not drawn yet; highlights survive zoom/rotation; Ctrl+F routed to KindPDF search
+- ✅ Annotation toolbar: Highlight / Underline / Cross Out (line through the middle of lower-case letters), Add Note (sticky), Add Text (font, size, bold, italic, underline; style survives save + reopen), Draw (pen), Erase (Whole / Fine; one drag = one Undo)
 - ✅ Undo / Redo (Ctrl+Z / Ctrl+Y); annotation coordinates normalized (survive zoom)
-- ✅ Save As PDF — native PDF annotation objects; highlights merged (no opacity stacking); native Save As dialog
-- ✅ Annotation round-trip — saved annotations reload as editable objects
-- ✅ Signature tool — 3-step wizard (Draw / Type / Upload), optional date stamp, click to place, drag + resize; saved as image
-- ✅ Page management — delete, rotate, reorder (incl. multi-page group drag, auto-scroll), extract, merge ("Insert Another PDF"); staged until Save; separate page undo/redo
-- ✅ Form filling (AcroForm text/checkbox/radio/dropdown/listbox), calculated fields, XFA detection banner, push-button overlays (Print works; others show honest "not yet supported" dialog)
-- ✅ Password protection — Lock / Unlock; password prompt on opening protected PDFs
-- ✅ Print button + Ctrl+P (blob iframe — prints the PDF, not the UI)
-- ✅ Docker deployment (backend + frontend/nginx + PostgreSQL); all API calls use relative /api paths
-- ✅ PWA — manifest, service worker (network-first, API bypass), install banner
-- ✅ User accounts (Phase 2.1) — register / login / logout / me, werkzeug password hashing, SQLite fallback, AuthModal, toolbar auth controls, session hydration, green success banner. Google/Apple = "coming soon" stubs (501)
-- ✅ My Files (Phase 2.2) — UserFile model; uploads by signed-in users auto-added; list / open / rename / delete; claim-on-login for a file already open (session 7)
-- ⚠️ Backend for 2.1 / 2.2 / claim was REBUILT on Dec 2 from these notes; click-tested by the user on Windows (works).
-- ✅ Unsaved-changes protection — "Save your changes first?" dialog (Save / Don't save / Cancel) before closing or switching files; browser warns on refresh/close (F-01)
-- ✅ Every output includes the user's edits — Save, Print, Lock, Unlock, Extract and Merge share one backend pipeline (build_output_doc) (F-03/04/05, B-03)
-- ✅ Password-protected PDFs: Save / Print / forms / annotations work after entering the password; saved copies keep the password (B-01)
-- ✅ Sign In / My Files / Sign Out on the home screen (F-22, shared AccountControls component)
-- ✅ Save to My Files button (signed-in users) (F-13)
-- ✅ Italic for Add Text; text box style survives save + reopen (F-23, B-08)
-- ✅ Cross Out line through the middle of lower-case letters (F-24)
-- ✅ One erase drag = one Undo; arrow keys follow on-screen page order; search highlights survive zoom/rotation; Fit fits the widest page (F-06/07/08/15)
-- ✅ Plain-English messages everywhere: shared apiFetch() helper, MessageDialog instead of alert(), backend never returns raw errors (F-11, F-12, B-02)
-- ✅ Non-English file names kept for display (B-07)
+- ✅ **Turned pages:** annotations stay on the same words when a page is rotated (incl. page Undo/Redo) and save/reopen in the right place (B-09)
+- ✅ Save As PDF — native PDF annotation objects; highlights merged; native Save As dialog
+- ✅ Annotation round-trip — saved annotations reload as editable objects; **re-saving a reopened file no longer doubles them** (Dec 3)
+- ✅ **Signatures** — 3-step wizard (Draw / Type / Upload); see-through background; very light KindPDF watermark (logo mark + name) behind the ink; optional "Digitally signed on DD-MMM-YYYY" line; click to place, drag + resize; **saved as a KindPDF stamp annotation, so they reopen movable**, upright on turned pages, and survive Insert Another PDF (Dec 3)
+- ✅ Page management — delete, rotate, reorder (incl. group drag), extract (display order, with edits), merge ("Insert Another PDF", keeps edits); staged until Save; separate page undo/redo
+- ✅ Form filling (AcroForm text/checkbox/radio/dropdown/listbox), calculated fields, XFA banner, push-button overlays
+- ✅ Password protection — Lock / Unlock (include edits, keep real file name); protected PDFs: Save / Print / forms / annotations work after entering the password; saved copies keep the password
+- ✅ Print button + Ctrl+P — prints the edited PDF (signatures, notes, form values)
+- ✅ Unsaved-changes protection — "Save your changes first?" (Save / Don't save / Cancel); browser "Leave site?" warning; desktop window asks before closing
+- ✅ Plain-English messages everywhere (apiFetch, MessageDialog; backend never returns raw errors)
+- ✅ Docker deployment (backend + frontend/nginx + PostgreSQL); relative /api paths; sw.js never cached long-term (D-02)
+- ✅ PWA — manifest, service worker (network-first; offline opens the cached app; old build files pruned; API/uploads bypass it — F-18)
+- ✅ User accounts (web version) — register / login / logout / me; Sign In on the home screen (F-22); Google/Apple = "coming soon" stubs
+- ✅ My Files — list / open / rename / delete; Save to My Files (F-13); claim-on-login
+- ✅ **Desktop mode (home PC):** no sign-in; one local user is signed in automatically; My Files always available (Dec 3)
+- ✅ Old copies in `uploads/` cleaned up hourly (not in My Files + unused 24 h) (B-04)
+- ✅ Non-English file names kept for display (B-07); 50 MB upload limit with a friendly message
+- ✅ All UI text ≥ 14px (Dec 3)
 
 ---
 
 ## What Is NOT Working / Known Issues
 
-See `KindPDF_Code_Review_2026-12-02.md` for the full prioritized list (F-01 … D-05). Highlights:
+See `KindPDF_Code_Review_2026-12-02.md` for the full list. Open items:
 
-- ☐ Performance on large PDFs (all pages rendered, 4 canvases each) (F-09); touch devices can't use most tools (F-10) — NEXT (review sessions 5–6)
-- ☐ Old versions saved by "Save to My Files" stay on disk until cleanup is built (B-04)
-- ☐ Signatures become part of the page after "Insert Another PDF" (can't be moved afterwards)
-- ☐ Google and Apple OAuth — stubs only; need a live HTTPS domain
-- ☐ Signature round-trip — signatures are flat images and don't reload as editable overlays
-- ☐ Annotations on rotated pages can shift (B-09)
-- ☐ Desktop .exe — lost; previously failed with ERR_CONNECTION_REFUSED (cause unknown — see review §2)
-- ☐ **Docker CSS ("Tailwind missing")** — Dec 2 finding: the current config builds a correct 29 KB CSS file WITH Tailwind classes and nginx serves it as text/css (verified). The "should be 200–400 KB" assumption was wrong. Most likely cause was the browser re-using a cached bad copy (immutable, 1-year cache headers). **Confirm with an Incognito window after `docker compose up --build`, then close this issue.**
+- ☐ **Desktop .exe first build on Windows** — run `build_exe.bat`, then check Save As, Print, opening files and the close warning inside the app window (the cloud tests can't run WebView2)
+- ☐ Touch devices can't use most tools (F-10) — matters for tablets/phones, less for the Windows app
+- ☐ PDFViewer.js (~2,900 lines) and app.py (~1,800 lines) should be split up before Edit Text (F-21, B-16); add automated tests to the repo (D-05 — tests currently live only in Claude's workspace)
+- ☐ Google and Apple sign-in — stubs only; need a live HTTPS domain (web version only)
+- ☐ Docker CSS ("Tailwind missing") — very likely just a cached file; confirm with an Incognito window after `docker compose up --build`, then close
+- ☐ Before public web hosting: B-05, B-06, B-14, D-01, D-03, D-04 (see review)
+- ☐ Mac version — not planned for now (no Mac to build or test on). The pywebview approach works on Mac, so it's a later build, not a rewrite.
 
 ---
 
 ## Planned Features Not Yet Built
 
-### Admin Panel (planned — Phase 3)
+### Admin Panel (planned — Phase 3, web version)
 Password-protected admin interface: user list (registration date, last login), deactivate/delete (with confirmation), reset password (temporary password emailed), basic stats (total users, signups this week/month). No third-party admin library. Add `is_admin` and `last_login` to User. Admin routes need login_required + is_admin check; admin account created via one-time CLI command (never public registration); all admin actions logged with timestamp + acting admin id.
 
 ### PDF Text Block Editing (planned — Phase 2 or 3)
-**Timing decided Dec 2:** build AFTER review sessions 1–7 (data-loss fixes, shared output pipeline, F-09/F-10, F-21 refactor) — see review §6b for reasons and v1 scope.
+**Timing decided Dec 2:** build AFTER the F-21 refactor (and F-10) — see review §6b for reasons and v1 scope.
 Edit real PDF text (text-based PDFs only). Smart block grouping (font, size, color, column, line spacing). Base14 fonts only (Helvetica / Times / Courier families). Erase-and-rewrite: white rect over the original block, write new text with TextWriter. UI: "Edit Text" tool in AnnotationToolbar with caveat "Works best on simple documents. Complex layouts may not edit perfectly." Scanned blocks: not-allowed cursor + tooltip about OCR. Endpoints: GET /api/text-blocks/<filename>, POST /api/edit-text-block. Component: EditTextOverlay.js. (Font fidelity is limited because PDFs embed only font subsets — a format constraint.)
 
-### Desktop .exe (rebuild)
-Follow the checklist in review §2: Flask serves the React build (single origin), waitress (no debug), data in %LOCALAPPDATA%\KindPDF, launcher waits for /api/hello before opening the browser, PyInstaller --onedir, packaging files committed under packaging/.
+---
+
+## Desktop App (Windows) — how it works (Dec 3, 2026)
+
+- **Build:** double-click `build_exe.bat`. It sets up `packaging\venv` (first time), runs `npm run build`,
+  runs PyInstaller with `packaging\kindpdf.spec`, installs to `%LOCALAPPDATA%\Programs\KindPDF`
+  (replacing the old copy) and creates **KindPDF** shortcuts on the Desktop and in the Start menu.
+  Log: `build_log.txt`. Close KindPDF before rebuilding (the script checks).
+- **Run:** KindPDF.exe = `packaging\kindpdf_desktop.py`:
+  - single instance (second double-click brings the open window forward)
+  - backend served by Waitress on 127.0.0.1 only, port 51735 (or any free port)
+  - Flask also serves the built React app (`KINDPDF_STATIC_DIR`) — one address, no port 3000
+  - own window via pywebview + WebView2 (`gui='edgechromium'`, never Internet Explorer), starts maximized;
+    "Save As" downloads show a Windows save dialog (`ALLOW_DOWNLOADS`)
+  - closing with unsaved work → Windows Yes/No box (the app reports unsaved state to `POST /api/desktop/unsaved`)
+  - if the window can't open → opens in the default browser + an "OK when finished" box
+  - startup failure → plain-English message box + log
+- **Desktop mode** (`KINDPDF_DESKTOP=1`): no sign-in; local user `me@this-computer.kindpdf` ("Me") is signed in
+  automatically; `/api/auth/me` returns `desktop: true`; AccountControls shows only **My Files**.
+- **User data:** `%LOCALAPPDATA%\KindPDF\` → `uploads\`, `instance\kindpdf.db` + `secret_key`, `webview\`
+  (window storage), `kindpdf.log` (read this first when something goes wrong). Rebuilding never touches it.
+  The desktop app starts with its own empty My Files (dev data in `backend\instance` is separate).
+- **Debug:** set `KINDPDF_DESKTOP_DEBUG=1` before starting to get right-click → Inspect in the window.
+- **Unsigned .exe:** Windows SmartScreen may say "Windows protected your PC" → More info → Run anyway.
+- **Not done yet:** uninstaller (for now: delete `%LOCALAPPDATA%\Programs\KindPDF` and the two shortcuts),
+  code signing, Mac build.
 
 ---
 
 ## Last Session Summary
 
-**Date:** December 2, 2026 (session 9) — Review sessions 1–4 fixed (Opus)
+**Date:** December 3, 2026 (session 11, Opus)
 
-- Fixed F-01, F-02, F-14 · build_output_doc pipeline, F-03, F-04, F-05, B-03, B-01 · F-11, F-12, B-02, B-07, B-12, B-13 · F-22, F-23, F-06, F-07, F-08, F-15, F-13 · plus F-24 (Cross Out line lower), F-25 (text box controls stay visible after placing), B-08, F-19, F-20, part of B-04.
-- New files: frontend/src/api.js (apiFetch, pdfPasswordHeaders), components/AccountControls.js, MessageDialog.js, UnsavedChangesDialog.js.
-- Backend: shared helpers (UserFacingError, open_pdf, build_output_doc, pdf_download, friendly_errors); global error handler; MAX_CONTENT_LENGTH 50 MB; debug only with KINDPDF_DEBUG=1; POST /api/files/<id>/save stores a new file each time; claim accepts displayName; upload accepts ?library=0.
-- Tested: 33 backend checks (Flask test client) + 24 browser checks (Playwright against a production build) — all pass.
-- Details and behaviour notes: top of KindPDF_Code_Review_2026-12-02.md.
+- **Desktop app build file:** `build_exe.bat` + `packaging/` (launcher, PyInstaller spec, icon, requirements).
+  Verified in the cloud: PyInstaller build succeeds; the built program starts, serves the app,
+  opens/saves PDFs; launcher test mode passes 10 browser checks (desktop mode, signatures, unsaved flag).
+  Not yet run on Windows.
+- **Desktop mode (no sign-in at home)** — backend `KINDPDF_DESKTOP`, `KINDPDF_DATA_DIR`, `KINDPDF_STATIC_DIR`.
+- **Signatures:** saved as KindPDF stamp annotations (`_SIGNATURE_MARKER = 'kindpdf-signature'`;
+  `_add_signature_stamp` writes the stamp box + an upright drawing matrix directly; `_signature_png` reads
+  the original image back). Reopen movable, identical image, upright on 0/90/180/270° pages, survive merge.
+  New look: transparent background, light KindPDF watermark, "Digitally signed on DD-MMM-YYYY" (`composeSignature`
+  in SignatureModal.js). Default placed width 200 pt.
+- **Bug fix (found while doing signatures):** re-saving a reopened file doubled its annotations. The editor now
+  sends `replaceFileAnnotations: true` when it loaded the file's annotations, and the backend removes the
+  loadable kinds first (`_remove_loaded_annotations`). `/api/annotations` now answers with an error status on
+  failure, so a failed load never wipes annotations.
+- **14px minimum UI text** everywhere (text-xs → text-sm; Sidebar inline sizes; sidebar widened w-44 / w-56;
+  font-size select w-20). Design rule 5 updated.
+- Tests (in Claude's workspace): backend 32, rotation 32, cleanup 8, signatures 30, browser 15+9+7+7, desktop 10 — all pass.
 
-**Previous session:** December 2, 2026 (session 8) — File-loss recovery + full code review (Opus)
-
-**What happened:**
-- Found almost every file in the local KindPDF folder deleted (backend, root files, frontend config, frontend/build, all of .git, venv contents, SQLite DB). Folders were left empty; only frontend/src, frontend/public, frontend/node_modules survived. Cause unknown (pattern points to an automated script/sync/agent command, not a manual delete). The .exe work done after April 17 was never committed and is lost.
-- Restored from GitHub (Mar 30, commit 131cd36) + local April 17 frontend.
-- Rebuilt `backend/app.py` Phase 2.1/2.2/session-7 code from these notes: config (SECRET_KEY env or instance/secret_key; PostgreSQL if reachable in 2 s else SQLite), User + UserFile models, upload → My Files, /api/files (list, delete, rename, save, claim), /api/auth/* (register, login, logout, me, google/apple stubs). Tested with Flask's test client — all passed.
-- `requirements.txt` rewritten as UTF-8 (adds Flask-Login, Flask-SQLAlchemy; psycopg2-binary + gunicorn only on Linux; PyMuPDF < 2).
-- `.gitignore` adds backend/instance/. docker-compose.yml adds SECRET_KEY.
-- Verified the Docker CSS build + nginx MIME types are correct (see Known Issues).
-- Wrote `KindPDF_Code_Review_2026-12-02.md` (strengths, 40+ prioritized issues with fixes and tests, .exe analysis, session plan).
-
-**User must still do (review §1.4):** rename broken .git → re-init and `git reset origin/main`; recreate venv; `pip install -r requirements.txt`; test; commit + push.
+**Previous session:** December 2, 2026 afternoon (session 10, Opus) — F-26 (form text fields couldn't be
+typed into: pan handler called preventDefault), B-09 (turned pages), F-09 (big PDFs), B-04 (cleanup),
+F-18 + D-02 (service worker / sw.js caching); project moved to `C:\Dev\KindPDF`; old browser-installed
+KindPDF app removed.
 
 ---
 
 ## Next Session Goal
 
-1. Click-test the session 9 fixes (checklist given in chat), then commit + push.
-2. Then review sessions 5–6: **F-09** (performance on big PDFs) and **F-10** (touch support).
+1. Double-click `build_exe.bat`; when it finishes, test the app window: open a PDF, sign, Save As (save dialog),
+   Print, Save to My Files, close with unsaved changes (warning), open twice (single window). Claude reads
+   `build_log.txt` and `%LOCALAPPDATA%\KindPDF\kindpdf.log` if anything fails.
+2. Then (pick one): F-10 touch support · F-21/B-16 refactor + D-05 tests in the repo · uninstaller.
 
 ---
 
@@ -238,6 +289,8 @@ Follow the checklist in review §2: Flask serves the React build (single origin)
 
 | Date | What Was Accomplished |
 |---|---|
+| Dec 3, 2026 (s11) | Desktop app build file (build_exe.bat, packaging/), desktop mode (no sign-in), movable watermarked signatures with "Digitally signed on" date, fix doubled annotations on re-save, 14px minimum text |
+| Dec 2, 2026 (s10) | F-26 form typing, B-09 turned pages, F-09 big PDFs, B-04 cleanup, F-18/D-02 service worker; moved project to C:\Dev\KindPDF |
 | Dec 2, 2026 (s9) | Review sessions 1–4: unsaved-changes dialog, shared output pipeline (Print/Lock/Merge/Extract include edits), protected-PDF support, plain-English errors, home-screen Sign In, Italic, Save to My Files, eraser undo, search after zoom, lower Cross Out line |
 | Dec 2, 2026 (s8) | File-loss recovery: restored from GitHub + local frontend; rebuilt Phase 2.1/2.2/claim backend; new requirements.txt; Docker CSS verified correct (cache theory); full code review written (KindPDF_Code_Review_2026-12-02.md) |
 | (after Apr 17, date unknown) | Desktop .exe packaging attempted (not committed; lost). Failed with ERR_CONNECTION_REFUSED |
@@ -264,12 +317,19 @@ Follow the checklist in review §2: Flask serves the React build (single origin)
 |---|---|
 | Name: KindPDF | Unique, memorable, conveys friendly/approachable philosophy |
 | Open core model | Free community edition drives adoption; enterprise tier drives revenue |
-| Web-based (not desktop app) | Works on any device including tablets; no installation for end users |
+| Web-based first, plus a Windows desktop app | Web works on any device; the .exe serves home users who just want an icon (Dec 3) |
 | Flask + React | Proven, well-documented, Claude can build it reliably |
 | Docker deployment | One command to self-host; industry standard |
 | Senior-friendly UX as #1 priority | Biggest gap in current open source PDF tools; strong differentiator |
 | GitHub username: Gotkens | Privacy — real name not exposed publicly |
 | PWA over Electron | Much simpler, smaller, same end-user experience for desktop icon/launch |
+| Desktop window: pywebview (WebView2), not Electron or Edge app mode | Real native window titled KindPDF, no browser visible; small; same code can later build a Mac app (Dec 3) |
+| Windows only for now | No Mac available to build or test on (Dec 3) |
+| No sign-in in the desktop app | One person per home PC; accounts are a hurdle for the target user. One local user, My Files always on (Dec 3) |
+| Signatures saved as stamp annotations | Shown/printed by every reader, yet KindPDF can read the image back and make them movable again (Dec 3) |
+| Signature look: transparent + light KindPDF watermark + "Digitally signed on DD-MMM-YYYY" | Professional e-signature appearance; ink sits on the signature line (Dec 3). Note: it is an electronic signature image, not a certificate-based digital signature |
+| Minimum UI text 14px (was 16px) | Owner's decision Dec 3; everything checked to meet it |
+| Project folder outside OneDrive (C:\Dev\KindPDF) | Sync tools and build tools fight over files; git + GitHub is the backup (Dec 2) |
 | Tailwind v3.4 not v4 | v4 removed the init command and changed config format |
 | PDF.js worker from local node_modules | CDN version was mismatched |
 | Continuous scroll architecture | Required for annotations — all pages must exist in DOM |
@@ -323,7 +383,7 @@ Follow the checklist in review §2: Flask serves the React build (single origin)
 
 | Resource | Details |
 |---|---|
-| GitHub repo | github.com/Gotkens/kindpdf (token expired — renew) |
+| GitHub repo | github.com/Gotkens/kindpdf (pushes work through Windows Credential Manager since Dec 2, 2026) |
 | Domain | Not yet purchased |
 | Docker Hub | Not yet set up |
 | Stripe account | Not yet set up |
@@ -332,22 +392,18 @@ Follow the checklist in review §2: Flask serves the React build (single origin)
 
 ## How to Start Each Session
 
-1. Open PowerShell → `cd` to the backend folder
-2. `.\venv\Scripts\Activate.ps1` → `python app.py`
-3. Second PowerShell → `cd` to frontend → `npm start`
-4. Browser opens at http://localhost:3000
-5. Give Claude this file (and the review file if fixing issues) with your session goal
+1. Open `C:\Dev\KindPDF` and double-click **start_kindpdf.bat** (two windows open: backend and website)
+2. When the second window says "webpack compiled", open http://localhost:3000
+3. Give Claude this file (and the review file if fixing issues) with your session goal
+4. To try the desktop app instead: double-click **build_exe.bat**, then use the KindPDF icon
 
 ---
 
 ## Before You Shut Down
 
 **1. Push to GitHub (every session — this is your real backup):**
-```powershell
-git add .
-git commit -m "describe what you built"
-git push
-```
+Double-click **save_to_github.bat** in `C:\Dev\KindPDF`. Claude writes the description into
+`commit_message.txt` beforehand and checks `git_log.txt` afterwards.
 
 **2. Update CLAUDE.md** — last session summary, next session goal,
 session log, and anything new in the working/not working lists.

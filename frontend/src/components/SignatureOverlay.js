@@ -236,8 +236,8 @@ export default function SignatureOverlay({
             onClick={(e) => { e.stopPropagation(); onDelete(); }}
             title="Delete this signature"
             aria-label="Delete signature"
-            className="absolute -top-3 -right-3 w-6 h-6 bg-red-500 hover:bg-red-600 text-white rounded-full flex items-center justify-center text-xs font-bold z-20 shadow transition-colors"
-            style={{ fontSize: 11 }}
+            className="absolute -top-3 -right-3 w-6 h-6 bg-red-500 hover:bg-red-600 text-white rounded-full flex items-center justify-center text-sm font-bold z-20 shadow transition-colors"
+            style={{ fontSize: 14 }}
           >
             ✕
           </button>
